@@ -9,12 +9,13 @@ const source = fs.readFileSync(require.resolve('../src/ro-survivors-helper.user.
 
 test('release name, site, version, download URLs and checksum belong to auto-hansro', () => {
   const result = buildRelease(source, 'rzj0506/auto-hansro');
-  assert.equal(result.version, '1.14.4');
+  assert.match(result.version, /^\d+\.\d+\.\d+$/);
   assert.equal(result.version, C.VERSION);
   assert.equal(require('../package.json').version, C.VERSION);
   assert.match(result.meta, /@name\s+ro\.hans幸存者助手\n/);
   assert.match(result.meta, /@namespace\s+ro-survivors-local-helper/);
   assert.match(result.meta, /@match\s+https:\/\/ro\.hans-webgametw\.com\/\*/);
+  assert.match(result.meta, /@match\s+https:\/\/ycwin168\.com\/\*/);
   assert.doesNotMatch(result.meta, /auto-ro-survivors|ro-survivors\.com/);
   assert.equal(result.script.match(/@updateURL/g).length, 1);
   assert.equal(result.script.match(/@downloadURL/g).length, 1);
@@ -24,7 +25,7 @@ test('release name, site, version, download URLs and checksum belong to auto-han
 });
 
 test('release builder rejects version mismatches and invalid source/repository/branch', () => {
-  assert.throws(() => buildRelease(source.replace("const VERSION = '1.14.4'", "const VERSION = '1.3.0'"), 'rzj0506/auto-hansro'));
+  assert.throws(() => buildRelease(source.replace("const VERSION = '" + C.VERSION + "'", "const VERSION = '1.3.0'"), 'rzj0506/auto-hansro'));
   assert.throws(() => buildRelease(source, '../bad/repo'));
   assert.throws(() => buildRelease(source, 'rzj0506/auto-hansro', '../bad'));
   assert.throws(() => buildRelease('not a userscript', 'rzj0506/auto-hansro'));

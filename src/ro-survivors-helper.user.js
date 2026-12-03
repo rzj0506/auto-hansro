@@ -1,23 +1,26 @@
 // ==UserScript==
 // @name         ro.hans幸存者助手
 // @namespace    ro-survivors-local-helper
-// @version      1.14.4
-// @description  新版本提示可設定、基礎職業共用配置、第二章自動遠征與分等級拾取。
-// @homepageURL  https://github.com/rzj0506/auto-hansro
-// @updateURL    https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.meta.js
-// @downloadURL  https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.user.js
+// @version      1.14.8
+// @description  支援 HANS 與傑瑞版，按職業設定技能與寶箱優先級、自動遠征與分等級拾取。
 // @match        https://ro.hans-webgametw.com/*
+// @match        https://ycwin168.com/*
 // @run-at       document-start
 // @grant        none
 // @sandbox      raw
 // @noframes
+// @homepageURL  https://github.com/rzj0506/auto-hansro
+// @updateURL    https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.meta.js
+// @downloadURL  https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.user.js
 // ==/UserScript==
 
 (() => {
   'use strict';
-  const VERSION = '1.14.4';
+  const VERSION = '1.14.8';
   const BASIC_ANY = '__basic__';
   const FIXED = ['firebolt', 'coldbolt', 'lightning'];
+  const LEGACY_SKILL_FIELDS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth'];
+  const SKILL_PRIORITY_LIMIT = 5000;
   const SLOT_NAMES = { potion: '藥水', elixir: '靈藥', blessing: '祝福', dish: '料理', deity: '神格' };
   const SLOT_ALIASES = { potion: ['藥水', 'potion', 'poción', 'poção'], elixir: ['靈藥', '秘藥', 'elixir'],
     blessing: ['祝福', 'blessing', 'bendición', 'bênção'], dish: ['料理', 'dish', 'plato', 'prato'], deity: ['神格', 'deity', 'divindade'] };
@@ -28,14 +31,16 @@
     ['pyramid', '夢羅克金字塔'], ['maze', '迷宮森林'], ['xmas', '聖誕節'], ['louyang', '元宵節'],
     ['c2_gef', '吉芬地下迷宮'], ['c2_clock', '時計塔地下'], ['c2_abyss', '深淵之湖'],
     ['c2_glast', '克雷斯特漢姆修道院'], ['c2_nif', '尼芙菲姆原野'],
+    ['c3_amatsu', '天津・百鬼夜行祭'], ['c3_gefenia', '吉芬尼亞・魔界假面舞會'], ['c3_thor', '托爾火山・跨年煙火祭'],
   ];
-  // HANS 0.14.0：第二章各自解鎖一至六周目，原生 data-i 仍是兩章共用的索引。
-  const CHAPTER_LABELS = ['第一章', '第二章'];
-  const stageChapter = id => id.startsWith('c2_') ? 2 : 1;
+  // 各章各自解鎖周目，原生 data-i 是跨章節的索引。
+  const CHAPTER_LABELS = ['第一章', '第二章', '第三章'];
+  const stageChapter = id => Number(/^c([23])_/.exec(id)?.[1]) || 1;
   const LAP_LABELS = ['一周目', '二周目', '三周目', '四周目', '五周目', '六周目'];
   const LAP_SUFFIXES = ['', '・改', '・改²', '・改³', '・改⁴', '・改⁵'];
   const STAGE_ALIASES = ['Campos de Prontera', 'Alcantarillas de Prontera', 'Barco hundido', 'Isla de Byalan', 'Bosque de Payon', 'Cueva de Payon', 'Castillo de Prontera', 'Aldea orca', 'Pirámides de Morroc', 'Bosque laberinto', 'Navidad', 'Feria de faroles de Louyang',
-    'Mazmorra de Geffen', 'Sótano de la Torre del Reloj', 'Lago del Abismo', 'Monasterio de Glast Heim', 'Campos de Niflheim'];
+    'Mazmorra de Geffen', 'Sótano de la Torre del Reloj', 'Lago del Abismo', 'Monasterio de Glast Heim', 'Campos de Niflheim',
+    'Amatsu: Desfile de los Cien Demonios', 'Gefenia: Baile de Máscaras Infernal', 'Volcán de Thor: Fuegos de Año Nuevo'];
   const ITEM_NAMES = {
     p_regen: '回復藥水', p_cd: '冷卻藥水', p_hp: '生命藥水', p_armor: '護甲藥水', p_area: '範圍藥水', p_pickup: '採集藥水', p_greed: '貪婪藥水', p_speed: '速度藥水', p_cast: '詠唱藥水', p_reach: '近戰範圍藥水', p_dmg: '傷害藥水',
     e_crit: '爆擊秘藥', e_dmg: '傷害秘藥', e_hp: '生命秘藥', e_critdmg: '爆擊傷害秘藥', e_surprise: '驚奇秘藥', e_dot: '持續傷害秘藥', e_dodge: '迴避秘藥', e_cast: '詠唱秘藥', e_area: '範圍秘藥', e_armor: '護甲秘藥',
@@ -49,7 +54,7 @@
   };
   const DEFAULTS = {
     enabled: false, skills: true, dodge: true, bellShelter: true, chests: true, chestHunt: true, pickups: true, background: true, autoDoubleSpeed: false,
-    first: 'firebolt', second: 'coldbolt', third: 'lightning', skillSlots: 4, fourth: '', fifth: '', rarityFirst: true, skillReroll: true, chestReroll: true,
+    skillPriorities: FIXED.join('\n'), rarityFirst: true, skillReroll: true, chestReroll: true,
     profileJob: '', jobProfiles: {}, gameUpdateAction: 'manual',
     chestFillFirst: true, chestSmartReroll: true,
     storedOpenMode: 'manual',
@@ -65,7 +70,7 @@
     exhausted: 'best', delay: 1000, safety: 65, chestRange: 2400,
     priorities: { potion: '', elixir: '', blessing: '', dish: '', deity: '' },
   };
-  const PROFILE_KEYS = ['first', 'second', 'third', 'fourth', 'fifth', 'skillSlots', 'skills', 'rarityFirst', 'skillReroll',
+  const PROFILE_KEYS = ['skillPriorities', 'skills', 'rarityFirst', 'skillReroll',
     'banish', 'banishBasic', 'banishExcludeEnabled', 'banishExclude', 'skillLevelGate', 'skillSaveAtLevel', 'chestLevelGate', 'chestSaveAtTotal',
     'chests', 'chestReroll', 'chestSmartReroll', 'chestFillFirst', 'storedOpenMode', 'priorities', 'deityOverrideEnabled', 'deityOverrides', 'deityBanishAfterPick', 'deityBanishTargets', 'rerollMode', 'maxRerolls', 'reserveCard', 'reserveDeck', 'exhausted'];
   const profileSettings = config => Object.fromEntries(PROFILE_KEYS.map(key => [key, JSON.parse(JSON.stringify(config[key]))]));
@@ -186,26 +191,29 @@
     }
     return '';
   }
-  function chooseSkill(cards, owned, cfg, registry = {}) {
-    const fixed = [...new Set(['first', 'second', 'third'].map((key, i) => cfg[key] === undefined ? FIXED[i] : cfg[key]).filter(Boolean).map(v => skillId(v, registry) || v))];
-    const extras = owned.filter(id => !fixed.includes(id));
-    const limit = Math.max(1, Math.min(5, Number(cfg.skillSlots) || 4));
-    const configured = [cfg.fourth, ...(limit === 5 ? [cfg.fifth] : [])].filter(Boolean).map(v => skillId(v, registry) || v);
-    const wanted = configured.filter(id => !owned.includes(id) && !fixed.includes(id));
+  const skillPriorityRows = value => value.split(/\r?\n/).map(entry => entry.trim()).filter(Boolean);
+  const hasLegacySkillPriorities = raw => LEGACY_SKILL_FIELDS.some(key => typeof raw[key] === 'string');
+  const skillSlotLimit = game => Number.isInteger(game?.maxSkills) && game.maxSkills > 0 ? game.maxSkills : 4;
+  function prioritySkillId(entry, registry) {
+    if (entry === BASIC_ANY || entry.endsWith('[__basic__]') || ['普攻', '普攻所有武器'].includes(norm(entry))) return BASIC_ANY;
+    return skillId(entry, registry) || tokenId(entry) || entry;
+  }
+  function chooseSkill(cards, owned, cfg, registry = {}, { basicId = '', slotLimit = 4 } = {}) {
+    const priorities = skillPriorityRows(cfg.skillPriorities ?? DEFAULTS.skillPriorities).map(entry => prioritySkillId(entry, registry));
     const eligible = cards.filter(c => {
+      if (!c.id) return false;
+      if (basicId && c.id === basicId) return !c.isNew;
       if (owned.includes(c.id)) return true;
-      if (owned.length >= limit) return false;
-      if (fixed.includes(c.id)) return true;
-      if (extras.length >= limit - fixed.length) return false;
-      return wanted.length ? wanted.includes(c.id) : c.isNew && !!c.id && c.id !== 'potion';
+      return owned.length < slotLimit && c.isNew && c.id !== 'potion';
     });
     const ranked = eligible.map(c => {
+      const position = priorities.findIndex(id => id === c.id || id === BASIC_ANY && c.id === basicId);
       const pref = !c.isNew && FIXED.includes(c.id) ? upgradeOf(c.lines) : 0;
-      return { ...c, pref, targetUpgrade: !c.isNew && pref === 3 };
+      return { ...c, position: position < 0 ? priorities.length : position, pref, targetUpgrade: pref === 3 };
     });
     ranked.sort((a, b) => {
       const order = cfg.rarityFirst ? [b.rarity - a.rarity, b.pref - a.pref] : [b.pref - a.pref, b.rarity - a.rarity];
-      return Number(b.targetUpgrade) - Number(a.targetUpgrade) || order.find(Boolean) || Number(fixed.includes(b.id)) - Number(fixed.includes(a.id)) || a.index - b.index;
+      return a.position - b.position || Number(b.targetUpgrade) - Number(a.targetUpgrade) || order.find(Boolean) || a.index - b.index;
     });
     return ranked[0] || null;
   }
@@ -467,11 +475,14 @@ self.onmessage = event => {
     if (Number.isInteger(Number(raw.expeditionLap)) && Number(raw.expeditionLap) >= 1 && Number(raw.expeditionLap) <= 99) out.expeditionLap = Number(raw.expeditionLap);
     for (const key of ['skillSaveAtLevel','chestSaveAtTotal']) if (Number.isFinite(Number(raw[key]))) out[key] = clamp(Math.round(Number(raw[key])), 1, 99999);
     if (Array.isArray(raw.sellQualities)) out.sellQualities = [...new Set(raw.sellQualities.filter(q => Number.isInteger(q) && q >= 0 && q <= 4))].sort();
-    for (const key of ['first', 'second', 'third', 'fourth', 'fifth']) if (typeof raw[key] === 'string') out[key] = raw[key].slice(0, 100).trim();
+    if (typeof raw.skillPriorities === 'string') out.skillPriorities = raw.skillPriorities.slice(0, SKILL_PRIORITY_LIMIT).trim();
+    else if (hasLegacySkillPriorities(raw)) {
+      out.skillPriorities = LEGACY_SKILL_FIELDS.map((key, index) =>
+        typeof raw[key] === 'string' ? raw[key].slice(0, 100).trim() : FIXED[index] || '').filter(Boolean).join('\n');
+    }
     if (Number.isFinite(Number(raw.timedExitMinutes))) out.timedExitMinutes = clamp(Math.round(Number(raw.timedExitMinutes) * 10) / 10, .1, 180);
     if (Number.isFinite(Number(raw.cleanupSeconds))) out.cleanupSeconds = clamp(Math.round(Number(raw.cleanupSeconds)), 0, 120);
     if (out.timedExitEnabled) out.progression = false;
-    if ([4, 5].includes(Number(raw.skillSlots))) out.skillSlots = Number(raw.skillSlots);
     if (includeProfiles && typeof raw.chestHunt !== 'boolean' && typeof raw.chests === 'boolean') out.chestHunt = raw.chests;
     if (typeof raw.expedition === 'string') out.expedition = raw.expedition.slice(0, 150);
     if (Array.isArray(raw.banishExclude)) out.banishExclude = [...new Set(raw.banishExclude.filter(v => typeof v === 'string' && /^[\w.-]{1,100}$/.test(v)))].slice(0, 500);
@@ -512,7 +523,9 @@ self.onmessage = event => {
     const activeProfile = jobProfiles[activeJob];
     // 匯入舊版或使用者手改的 JSON 時，保留作用中基礎職業明確給出的頂層設定。
     if (oldJob === activeJob) {
-      for (const key of PROFILE_KEYS) if (Object.hasOwn(raw, key)) activeProfile[key] = config[key];
+      for (const key of PROFILE_KEYS) {
+        if (Object.hasOwn(raw, key) || key === 'skillPriorities' && hasLegacySkillPriorities(raw)) activeProfile[key] = config[key];
+      }
     }
     return { ...config, ...profileSettings(activeProfile), profileJob: activeJob };
   }
@@ -630,6 +643,8 @@ self.onmessage = event => {
   if (typeof window === 'undefined' || window.top !== window.self) return;
   if (window.__RO_SURVIVORS_HELPER__) return;
 
+  const isJerry = location.hostname === 'ycwin168.com';
+  const nativeSavePrefix = isJerry ? 'ro-jerry' : 'ro-hans';
   const STORAGE = 'ro-survivors-helper.settings.v1';
   const MAIL_STORAGE = 'ro-survivors-helper.emailjs.v1';
   const MAIL_DIGEST_STORAGE = 'ro-survivors-helper.mail-digest.v1';
@@ -647,7 +662,8 @@ self.onmessage = event => {
     lastMove: 0, lastGameTime: 0, errorCount: 0, zones: new Set(), observedGame: null,
     route: null, magnetRoutes: new WeakMap(), bell: null, bellRoute: null, bellStatus: '尚無鐘罩機制',
     stages: [], laps: [], stageChapter: 1, stageLap: 1,
-    stageCatalog: new Map(STAGES.map(([id, name]) => [id, { id, name, chapter: stageChapter(id) }])),
+    stageCatalog: new Map(STAGES.filter(([id]) => isJerry || stageChapter(id) < 3)
+      .map(([id, name]) => [id, { id, name, chapter: stageChapter(id) }])),
     progressionStatus: '從所選地圖開始，已通關則自動推進', expeditionProbe: null, farmPlan: null, flow: null, gameoverAt: null, runsStarted: 0, launchPending: false, launchStage: '', launchLap: 0,
     revealNode: null, revealAt: 0, revealClicked: false, lastListRead: 0,
     settings: null, autoPauseOriginal: null, clockWorker: null, clockFallback: null, clockRunning: false,
@@ -780,7 +796,7 @@ self.onmessage = event => {
     if (!Object.hasOwn(BASE_JOB_NAMES, id)) return;
     save();
     cfg.jobProfiles[id] ??= { ...(id === 'mage' ? profileSettings(cfg.jobProfiles.shared)
-      : { ...profileSettings(DEFAULTS), first: '', second: '', third: '' }), label: BASE_JOB_NAMES[id] };
+      : { ...profileSettings(DEFAULTS), skillPriorities: '' }), label: BASE_JOB_NAMES[id] };
     cfg = validateConfig({ ...cfg, ...profileSettings(cfg.jobProfiles[id]), profileJob: id });
     save(); resetPicker(); state.savedBatch = null; state.savedHold = false; populate();
   }
@@ -900,11 +916,9 @@ self.onmessage = event => {
         if (area !== ui.activeElement) area.value = displayPriority(cfg.priorities[slot], slot, items);
         syncPriorityTiers(slot);
       }
-      ui.querySelector('#skills-list').innerHTML = Object.entries(state.registry).filter(([id]) => !id.startsWith('atk_')).map(([id, d]) => `<option value="${esc(`${d.name} [${id}]`)}"></option>`).join('');
-      for (const key of ['first', 'second', 'third', 'fourth', 'fifth']) {
-        const el = ui.querySelector(`[data-setting="${key}"]`), id = skillId(cfg[key], state.registry);
-        if (id && el !== ui.activeElement) el.value = `${SKILL_NAMES[id] || state.registry[id]?.name || id} [${id}]`;
-      }
+      ui.querySelector('#skills-list').innerHTML = '<option value="普攻（所有武器）"></option>' + Object.entries(state.registry)
+        .filter(([id]) => !id.startsWith('atk_')).map(([id, d]) => `<option value="${esc(`${d.name} [${id}]`)}"></option>`).join('');
+      renderSkillPriorities();
       for (const select of ui.querySelectorAll('[data-deity-list]')) {
         const old = select.value;
         select.innerHTML = '<option value="">從神格表加入名單…</option>' + items.filter(item => item.slot === 'deity').map(item => `<option value="${esc(item.id)}">${esc(item.name.replace(/Deity/g, '神格'))} [${esc(item.id)}]${item.available === false ? '（本局未學）' : ''}</option>`).join('');
@@ -932,7 +946,7 @@ self.onmessage = event => {
   }
   function readStages() {
     const laps = readLapTabs();
-    const cards = [...document.querySelectorAll('#stg-list .stg-card')];
+    const cards = [...document.querySelectorAll('#stg-list .stg-card[data-i]')];
     if (cards.length) {
       const chapter = Number(readChapterTabs().find(tab => tab.classList.contains('primary'))?.dataset.chtab) || 1;
       const chapterSize = STAGES.filter(([id]) => stageChapter(id) === chapter).length;
@@ -975,8 +989,12 @@ self.onmessage = event => {
       const signature = JSON.stringify(options);
       if (select.dataset.signature !== signature) {
         select.dataset.signature = signature;
-        select.innerHTML = CHAPTER_LABELS.map((label, index) => `<optgroup label="${label}">${options.filter(stage => stage.chapter === index + 1)
-          .map(stage => `<option value="${esc(stage.id)}">${esc(stage.name)}${stage.cleared ? ' ✓' : stage.locked ? '（未開放）' : ''}</option>`).join('')}</optgroup>`).join('');
+        select.innerHTML = CHAPTER_LABELS.map((label, index) => {
+          const stages = options.filter(stage => stage.chapter === index + 1);
+          if (!stages.length) return '';
+          return `<optgroup label="${label}">${stages.map(stage =>
+            `<option value="${esc(stage.id)}">${esc(stage.name)}${stage.cleared ? ' ✓' : stage.locked ? '（未開放）' : ''}</option>`).join('')}</optgroup>`;
+        }).join('');
       }
       if (![...select.options].some(o => o.value === cfg.expedition)) select.insertAdjacentHTML('beforeend', `<option value="${esc(cfg.expedition)}">${esc(cfg.expedition.replace(/^name:/, ''))}（等待確認）</option>`);
       select.value = cfg.expedition;
@@ -1023,7 +1041,7 @@ self.onmessage = event => {
     if (state.hooks || state.attaching) return;
     const urls = [...document.querySelectorAll('link[rel="modulepreload"][href],script[type="module"][src]')]
       .map(e => e.href || e.src).filter(u => /\/soul_linker[^/]*\.js(?:\?|$)/.test(u) && new URL(u).origin === location.origin);
-    if (!urls.length) return;
+    if (!urls.length) { state.bridge = '等待頁面載入遊戲模組（soul_linker）'; return; }
     state.attaching = true;
     state.bridge = '正在連接遊戲模組';
     try {
@@ -1132,7 +1150,8 @@ self.onmessage = event => {
     if (!$('#sv-check') || !$('#sv-check-ch') || !$('#sv-bar')) return null;
     const g = state.game, book = g && state.offerBooks.get(g);
     const pref = kind => {
-      try { const value = localStorage.getItem(kind === 'chest' ? 'ro-hans.saveChest' : 'ro-hans.saveLv'); if (value !== null) return value === '1'; } catch {}
+      const key = nativeSavePrefix + (kind === 'chest' ? '.saveChest' : '.saveLv');
+      try { const value = localStorage.getItem(key); if (value !== null) return value === '1'; } catch {}
       return !!$(kind === 'chest' ? '#sv-check-ch' : '#sv-check')?.checked;
     };
     return { g, dom: true, ok: game => !!(game?.script?.bosses?.length && !game.isStory && !game.endless),
@@ -1331,16 +1350,15 @@ self.onmessage = event => {
         state.pending = { type: 'banish', at: now };
         banished.banish.click(); rememberOfferRedraw(kind); log(`放逐${banished.id === basic ? '普攻' : '已擁有技能'}：${banished.name}；本局不再出現其升級`); return;
       }
-      const limit = Math.min(cfg.skillSlots, state.game?.maxSkills || cfg.skillSlots);
-      const selected = chooseSkill(cards, owned, { ...cfg, skillSlots: limit }, state.registry);
+      const selected = chooseSkill(cards, owned, cfg, state.registry, { basicId: basic, slotLimit: skillSlotLimit(state.game) });
       if (selected) return pick(selected, now);
       const deck = deckButton(picker);
       const left = state.game?.perksLeft?.reroll ?? Number(text(deck, 'small') || 0);
       if (cfg.skillReroll && deck && state.skillUsed < cfg.maxRerolls && (left === undefined || left > cfg.reserveDeck)) {
         state.skillUsed++; if (state.activeOffer) state.activeOffer.skillUsed = state.skillUsed;
-        state.pending = { type: 'deck', at: now }; deck.click(); rememberOfferRedraw(kind); log(`技能牌沒有符合 ${limit} 技配置的選項，重抽整組`); return;
+        state.pending = { type: 'deck', at: now }; deck.click(); rememberOfferRedraw(kind); log('目前沒有可選的技能牌，重抽整組'); return;
       }
-      log(`技能牌沒有符合 ${limit} 技配置的選項；等待手動選擇`); return;
+      log('目前沒有可選的技能牌，等待手動選擇'); return;
     }
     if (cards.some(c => !c.slot)) { log(`寶箱欄位未識別：${cards.filter(c => !c.slot).map(c => `${c.name}［${c.sub || '無類型'}］`).join('、')}；等待手動選擇`); return; }
     const deck = deckButton(picker), left = state.game?.perksLeft;
@@ -1623,6 +1641,7 @@ self.onmessage = event => {
       return true;
     }
     if (visible($('#stages'))) {
+      if ($('#ch-tab-raid.primary')) { log('目前開啟的是團隊副本，等待返回普通遠征章節'); return true; }
       const cards = readStages();
       const planned = state.farmPlan || state.expeditionProbe, wantedLap = planned?.lap || cfg.expeditionLap;
       const wantedStage = planned?.stage || cfg.expedition;
@@ -1985,8 +2004,7 @@ self.onmessage = event => {
     ui.querySelector('#status').textContent = `${cfg.enabled ? '運行中' : '已暫停'} · ${g ? `本局 ${g.state}` : state.bridge}\n${state.message}`;
     renderMagnetStatus(g); renderPickupStatus(g);
     const owned = ownedSkills();
-    ui.querySelector('#owned').textContent = `本局技能 ${owned.length}/${cfg.skillSlots}（不含普攻）：` + (owned.map(id => SKILL_NAMES[id] || state.registry[id]?.name || id).join('、') || '等待進入遊戲');
-    ui.querySelector('#fifth-field').hidden = cfg.skillSlots !== 5;
+    ui.querySelector('#owned').textContent = `本局技能 ${owned.length}/${skillSlotLimit(g)}（不含普攻）：` + (owned.map(id => SKILL_NAMES[id] || state.registry[id]?.name || id).join('、') || '等待進入遊戲');
     ui.querySelector('#banish-toggle').textContent = cfg.banish ? '停止放逐' : '啟動放逐';
     ui.querySelector('#banish-toggle').classList.toggle('on', cfg.banish);
     ui.querySelector('#exclude-toggle').textContent = cfg.banishExcludeEnabled ? '停用排除放逐的技能' : '啟用排除放逐的技能';
@@ -2016,15 +2034,26 @@ self.onmessage = event => {
       `寶箱策略：已填 ${filled}/5，${filled < 2 ? '前兩欄優先整組' : filled < 5 ? '後三欄優先單張，剩餘整組補齊' : '五欄已齊，按首選與等級升級'}`;
     ui.querySelector('#log').textContent = state.logs.slice(-10).map(e => `${e.time} ${e.message}`).join('\n');
   }
+  function renderSkillPriorities() {
+    const editor = ui.querySelector('[data-setting="skillPriorities"]');
+    if (editor === ui.activeElement) return;
+    editor.value = skillPriorityRows(cfg.skillPriorities).map(entry => {
+      const id = prioritySkillId(entry, state.registry);
+      const name = SKILL_NAMES[id] || state.registry[id]?.name;
+      return id === BASIC_ANY ? '普攻（所有武器）' : name ? `${name} [${id}]` : entry;
+    }).join('\n');
+  }
   function populate() {
     renderProfiles();
     for (const el of ui.querySelectorAll('[data-sell-quality]')) el.checked = cfg.sellQualities.includes(Number(el.dataset.sellQuality));
     for (const el of ui.querySelectorAll('[data-setting]')) {
+      if (el.dataset.setting === 'skillPriorities') continue;
       const value = cfg[el.dataset.setting];
       if (el.type === 'checkbox') el.checked = value;
       else if (el.type === 'radio') el.checked = Number(el.value) === value;
       else el.value = value;
     }
+    renderSkillPriorities();
     for (const el of ui.querySelectorAll('[data-card-policy]')) {
       const key = el.dataset.cardPolicy;
       el.value = !cfg[key] ? 'manual' : [key, 'both'].includes(cfg.storedOpenMode) ? 'open' : 'pick';
@@ -2088,7 +2117,7 @@ self.onmessage = event => {
     ui = root.attachShadow({ mode: 'open' });
     ui.innerHTML = `<style>
       :host{all:initial;color:#edf2ff;font:13px/1.6 system-ui,"Microsoft YaHei",sans-serif}*{box-sizing:border-box}button,input,select,textarea{font:inherit}button,select{cursor:pointer}button{border:1px solid #48628d;background:#253651;color:#e9f1ff;border-radius:7px;padding:5px 10px}button:hover{background:#354e76}button.on{background:#17654a}#mini{box-shadow:0 3px 15px #0008}#panel{width:390px;max-width:calc(100vw - 24px);max-height:calc(100vh - 130px);overflow:auto;background:#111d2af5;border:1px solid #50688b;border-radius:12px;box-shadow:0 8px 35px #0009;padding:15px;margin-top:7px}#panel[hidden]{display:none}.top{display:flex;gap:8px;align-items:center}.top strong{flex:1}#status{white-space:pre-wrap;color:#9fe3d0;margin:10px 0}label{display:block;margin:8px 0}input:not([type=checkbox]),select,textarea{width:100%;background:#0b1421;color:#e5edff;border:1px solid #40526c;border-radius:6px;padding:6px}input[type=checkbox]{accent-color:#5ad5ac}textarea{min-height:88px;resize:vertical}small,.hint{color:#adc0db}details{border-top:1px solid #31425d;padding-top:8px;margin-top:12px}summary{cursor:pointer;font-weight:650}h4{margin:12px 0 4px;color:#9bd9ff}#log{white-space:pre-wrap;word-break:break-word;font:11px/1.6 Consolas,monospace;max-height:160px;overflow:auto;color:#becce2}.row{display:flex;gap:8px}.row>*{flex:1}.checkrow{display:flex;flex-wrap:wrap;gap:0 12px}.checkrow label{margin:4px 0}.buttons{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}#config{min-height:150px}p{margin:7px 0}
-      input[type=radio]{width:auto;accent-color:#5ad5ac}#fifth-field[hidden]{display:none}#banish-list{max-height:190px;overflow:auto;border:1px solid #31425d;border-radius:6px;padding:6px;margin-top:6px}#banish-list label{margin:3px 0}
+      input[type=radio]{width:auto;accent-color:#5ad5ac}#banish-list{max-height:190px;overflow:auto;border:1px solid #31425d;border-radius:6px;padding:6px;margin-top:6px}#banish-list label{margin:3px 0}
       #drag-handle,#mini{touch-action:none;cursor:grab}#drag-handle strong{user-select:none}#drag-handle button{cursor:pointer}
     </style>
     <button id="mini" title="ro.hans幸存者助手：點擊展開／收起，按住拖動移位 (F9)">ro.hans</button>
@@ -2098,16 +2127,16 @@ self.onmessage = event => {
       <p id="magnet-status" class="hint" hidden></p>
       <p id="victory-loot-status" class="hint" hidden></p>
       <p id="owned" class="hint"></p>
-      <details><summary>職業配置與技能順序</summary>
+      <details><summary>職業配置與技能優先級</summary>
       <label>基礎職業<select id="job-profile"></select></label>
       <button id="copy-shared-profile">把舊版共用備份複製到此職業</button>
       <small>同一基礎職業的一轉、二轉與三轉共用技能與寶箱配置。手動切換編輯時暫停助手，啟動後自動載入目前角色的基礎職業。</small>
-      ${['first', 'second', 'third'].map((key, i) => `<label>第 ${i + 1} 個技能（空白＝任意技能）<input data-setting="${key}" list="skills-list" placeholder="技能名稱或 ID"></label>`).join('')}
-      <div class="checkrow">技能欄位（不含普攻）：<label><input type="radio" name="skillSlots" data-setting="skillSlots" value="4"> 4 個</label><label><input type="radio" name="skillSlots" data-setting="skillSlots" value="5"> 5 個（二轉）</label></div>
-      <label>第四個技能（空白＝任意技能）<input data-setting="fourth" list="skills-list" placeholder="例如 聖靈召喚 [soul_strike]"><datalist id="skills-list"></datalist></label>
-      <label id="fifth-field" hidden>第五個技能（空白＝任意技能）<input data-setting="fifth" list="skills-list" placeholder="選擇 5 個技能時生效"></label>
-      <label><input data-setting="rarityFirst" type="checkbox"> 其餘技能牌先比稀有度，再比急速／傷害</label>
-      <small>火箭術／冰箭術／雷擊術的「增加目標數」升級固定優先於稀有度；同為目標數升級再比稀有度。本開關只調整其餘技能牌，寶箱遵守獨立優先級。</small>
+      <label>技能優先級（由上到下，每行一個）<textarea data-setting="skillPriorities" spellcheck="false" maxlength="${SKILL_PRIORITY_LIMIT}" placeholder="技能名稱或 ID"></textarea></label>
+      <div class="row"><input id="skill-priority-add" list="skills-list" aria-label="搜尋技能" placeholder="搜尋技能或輸入 ID"><button id="skill-priority-add-button" type="button">加入清單</button></div>
+      <datalist id="skills-list"><option value="普攻（所有武器）"></option></datalist>
+      <small>優先級用於新技能與升級牌；沒有名單內的牌時，會從其他可選牌挑選。技能欄位由遊戲決定。</small>
+      <label><input data-setting="rarityFirst" type="checkbox"> 同順位先比稀有度，再比急速／傷害</label>
+      <small>同順位的火箭術／冰箭術／雷擊術升級牌，增加目標數優先。</small>
       </details>
       <details><summary>遠征死亡郵件提醒（EmailJS）</summary>
       <label><input data-setting="deathMailEnabled" type="checkbox"> 啟用單人遠征死亡郵件（可獨立運行）</label>
@@ -2137,7 +2166,7 @@ self.onmessage = event => {
       <small id="stored-status"></small><br><small>保存開關與遊戲暫停選單同步。啟動助手後，預設只自動選已開啟的牌。只開一種時，原生連選若轉到另一種，助手會將其繼續保存。手動按「繼續保存」會暫緩本局自動開啟，按開啟／B 鍵或切換範圍可恢復；原生分頁可自由切換。面板按鈕先開所選類型，助手運行時限制連選範圍。保存偏好由遊戲全局保存，自動範圍隨職業保存。</small></details>
       <details><summary>升級選牌前放逐已有技能</summary>
       <div class="buttons"><button id="banish-toggle">啟動放逐</button><button id="exclude-toggle">啟用排除放逐的技能</button></div>
-      <label><input data-setting="banishBasic" type="checkbox"> 同時放逐普攻的升級牌（不佔 4／5 技名額）</label>
+      <label><input data-setting="banishBasic" type="checkbox"> 同時放逐普攻的升級牌（不佔技能欄位）</label>
       <p class="hint">啟動後，先對牌面中「已擁有」的技能／普攻使用遊戲放逐按鈕，再選技能。未擁有的新技能不放逐。排除名單啟用後，勾選的技能會保留；勾選「普攻（所有武器）」可統一保護普攻。</p>
       <small id="exclude-count"></small><input id="banish-filter" placeholder="搜尋排除技能：中文名稱或 ID"><div id="banish-list"></div>
       </details>
@@ -2148,7 +2177,7 @@ self.onmessage = event => {
       <label>所選地圖的周目<select data-setting="expeditionLap">${LAP_LABELS.map((name, i) => `<option value="${i + 1}">${name}${LAP_SUFFIXES[i]}</option>`).join('')}</select></label>
       <button id="read-stages">讀取遊戲副本清單</button>
       <div class="row"><label>自動開局上限（0＝不限）<input data-setting="repeatLimit" type="number" min="0" max="9999"></label><label>局間等待毫秒<input data-setting="repeatDelay" type="number" min="1500" max="60000"></label></div>
-      <p id="repeat-status" class="hint"></p><small>開荒需同時勾選自動遠征：從所選地圖開始，按原生已通關標記推進，失敗重試；包含聖誕節、元宵節，後續周目跳過劇情關。下一圖僅裝備分數不足時回刷當前已通關副本，每局結算後重查，達標即推進；跨周目也適用。沿用已勾選的結算穿裝／出售與開局上限；其他解鎖條件不足時等待。兩章周目各自解鎖，開荒沿所選章節推進。六周目完成後等待，關閉開荒則固定重刷。</small>
+      <p id="repeat-status" class="hint"></p><small>開荒需同時勾選自動遠征：從所選地圖開始，按原生已通關標記推進，失敗重試；包含聖誕節、元宵節，後續周目跳過劇情關。下一圖僅裝備分數不足時回刷當前已通關副本，每局結算後重查，達標即推進；跨周目也適用。沿用已勾選的結算穿裝／出售與開局上限；其他解鎖條件不足時等待。各章周目各自解鎖，開荒沿所選章節推進。六周目完成後等待，關閉開荒則固定重刷。</small>
       <h4>定時退圖刷卡</h4><label><input data-setting="timedExitEnabled" type="checkbox"> 到時收尾拾取並結束結算（固定地圖，與開荒互斥）</label>
       <div class="row"><label>局內幾分鐘後收尾<input data-setting="timedExitMinutes" type="number" min="0.1" max="180" step="0.1"></label><label>收尾最長局內秒數<input data-setting="cleanupSeconds" type="number" min="0" max="120"></label></div>
       <button id="tree-card-preset">套用樹精卡循環：一周目斐揚森林／3分鐘</button><p id="timed-exit-status" class="hint"></p>
@@ -2244,6 +2273,15 @@ self.onmessage = event => {
       cfg.enabled = false; stopMove(); releaseTownKeys(); syncBackground();
       switchProfile(event.target.value); log('已切換基礎職業配置並暫停助手；啟動時載入目前角色的配置');
     };
+    ui.querySelector('#skill-priority-add-button').onclick = () => {
+      const input = ui.querySelector('#skill-priority-add'), entry = input.value.trim();
+      if (!entry) return;
+      const id = prioritySkillId(entry, state.registry), rows = skillPriorityRows(cfg.skillPriorities);
+      if (rows.some(row => prioritySkillId(row, state.registry) === id)) return;
+      const updated = [...rows, entry].join('\n');
+      if (updated.length > SKILL_PRIORITY_LIMIT) { log('技能優先級清單已達長度上限'); return; }
+      cfg.skillPriorities = updated; input.value = ''; renderSkillPriorities(); save();
+    };
     ui.querySelector('#copy-shared-profile').onclick = () => {
       if (!cfg.profileJob || !cfg.jobProfiles.shared) { log('請先選擇要接收備份的職業'); return; }
       cfg = validateConfig({ ...cfg, ...profileSettings(cfg.jobProfiles.shared), enabled: false });
@@ -2329,7 +2367,7 @@ self.onmessage = event => {
     ui.querySelector('#rescan').onclick = () => { resetPicker(); state.flow = null; state.npcApproach = null; state.expeditionProbe = null; state.farmPlan = null; state.errorCount = 0; if (!state.hooks) attach(); readStages(); log('已重新識別；新版已保存牌保留原重抽計數'); };
     ui.querySelector('#diagnose').onclick = () => {
       const g = state.game, picker = $('#picker'), kind = picker && pickerKind(picker);
-      const report = { version: VERSION, bridge: state.bridge, state: g?.state, background: cfg.background, backgroundClock: state.backgroundStatus, hidden: document.hidden, autoPause: state.settings?.autoPause, enemies: g?.enemies?.length, chests: g?.pickups?.filter(p => p.kind === 'chest' && !p.dead).length, drops: g?.pickups?.filter(p => !p.dead).length, skillSlots: cfg.skillSlots, owned: ownedSkills(), totalSkillLevels: readTotalSkillLevel(), chestSlots: ownedChestSlots(), levelSaving: { levels: readSavingLevels(), skillEnabled: cfg.skillLevelGate, skillAt: cfg.skillSaveAtLevel, chestEnabled: cfg.chestLevelGate, chestAt: cfg.chestSaveAtTotal }, postRun: state.postRun?.stage, autoEquip: cfg.autoEquip, autoSell: cfg.autoSell, sellQualities: cfg.sellQualities, basicAttack: basicAttackId(), usedRerolls: state.used, repeatStage: cfg.expedition, repeatLap: cfg.expeditionLap, autoRuns: state.runsStarted, banish: cfg.banish, banishBasic: cfg.banishBasic, banishExcludeEnabled: cfg.banishExcludeEnabled, banishExclude: cfg.banishExclude,
+      const report = { version: VERSION, hostname: location.hostname, bridge: state.bridge, state: g?.state, background: cfg.background, backgroundClock: state.backgroundStatus, hidden: document.hidden, autoPause: state.settings?.autoPause, enemies: g?.enemies?.length, chests: g?.pickups?.filter(p => p.kind === 'chest' && !p.dead).length, drops: g?.pickups?.filter(p => !p.dead).length, skillSlots: skillSlotLimit(g), skillPriorities: cfg.skillPriorities, owned: ownedSkills(), totalSkillLevels: readTotalSkillLevel(), chestSlots: ownedChestSlots(), levelSaving: { levels: readSavingLevels(), skillEnabled: cfg.skillLevelGate, skillAt: cfg.skillSaveAtLevel, chestEnabled: cfg.chestLevelGate, chestAt: cfg.chestSaveAtTotal }, postRun: state.postRun?.stage, autoEquip: cfg.autoEquip, autoSell: cfg.autoSell, sellQualities: cfg.sellQualities, basicAttack: basicAttackId(), usedRerolls: state.used, repeatStage: cfg.expedition, repeatLap: cfg.expeditionLap, autoRuns: state.runsStarted, banish: cfg.banish, banishBasic: cfg.banishBasic, banishExcludeEnabled: cfg.banishExcludeEnabled, banishExclude: cfg.banishExclude,
         deity: { overrideEnabled: cfg.deityOverrideEnabled, overrides: cfg.deityOverrides, banishAfterPick: cfg.deityBanishAfterPick, banishTargets: cfg.deityBanishTargets, acquired: [...rememberDeity(g)] },
         stored: { mode: cfg.storedOpenMode, supported: !!nativeSaveApi(), skillSaving: nativeSaveApi()?.prefLv(), chestSaving: nativeSaveApi()?.prefCh(), counts: storedCounts(g, picker && pickerKind(picker)), batch: state.savedBatch?.mode, manualHold: state.savedHold },
         town: { bridge:state.townBridge, sceneAge:state.townScene ? Math.round(performance.now()-state.townScene.at) : null, yaw:state.townCamera?.yaw,

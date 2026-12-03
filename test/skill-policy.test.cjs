@@ -41,10 +41,13 @@ for(const id of C.FIXED) for(const rarityFirst of [false,true])test(`${id} targe
   assert.equal(C.chooseSkill(cards,C.FIXED,cfg({rarityFirst})).index,1);
 });
 
-test('fixed target upgrades outrank other eligible rare/new cards, and two target cards use rarity',()=>{
+test('skill priority is applied before upgrade effects or rarity, with target upgrades first within one priority',()=>{
   const cards=[card('soul_strike',3,'新技能',0,{isNew:true}),card('firebolt',0,'+1 目標',1)];
   assert.equal(C.chooseSkill(cards,C.FIXED,cfg()).id,'firebolt');
-  assert.equal(C.chooseSkill([card('firebolt',0,'+1 目標'),card('coldbolt',3,'+2 目標',1)],C.FIXED,cfg()).id,'coldbolt');
+  assert.equal(C.chooseSkill([card('firebolt',0,'+1 目標'),card('coldbolt',3,'+2 目標',1)],C.FIXED,cfg()).id,'firebolt');
+  const upgrades = [card('firebolt',0,'+1 目標'),card('coldbolt',3,'+2 目標',1)];
+  assert.equal(C.chooseSkill(upgrades,C.FIXED,cfg({skillPriorities:''})).id,'coldbolt');
+  assert.equal(C.chooseSkill(upgrades,C.FIXED,cfg({skillPriorities:'冰箭術 [coldbolt]\nfirebolt'})).id,'coldbolt');
   assert.equal(C.skillId('雷撃術'),'lightning');
 });
 
@@ -53,6 +56,16 @@ test('target text on a new skill or on non-fixed skills does not receive the fix
   for(const rarityFirst of [false,true]) assert.equal(C.chooseSkill([card('firebolt',3,'傷害 +60%'),fresh],['firebolt','coldbolt'],cfg({rarityFirst})).id,'firebolt');
   const owned=[...C.FIXED,'soul_strike'];
   assert.equal(C.chooseSkill([card('firebolt',3,'傷害 +60%'),card('soul_strike',0,'+2 目標',1)],owned,cfg()).id,'firebolt');
+});
+
+test('basic attack can be ranked across weapons and upgraded at the native skill limit', () => {
+  const owned = [...C.FIXED,'soul_strike','bash','heal'];
+  const basic = card('atk_sword',0,'傷害');
+  const offer = [card('bash',3,'傷害'),basic,card('sight',3,'新技能',2,{isNew:true})];
+  const config = cfg({skillPriorities:'sight\n普攻（所有武器）\nbash'});
+  assert.equal(C.chooseSkill(offer,owned,config,{},{basicId:basic.id,slotLimit:6}).id,basic.id);
+  assert.equal(C.chooseSkill(offer,owned,config,{},{basicId:basic.id,slotLimit:7}).id,'sight');
+  assert.equal(C.chooseSkill(offer,owned,config,{},{basicId:'atk_bow',slotLimit:6}).id,'bash');
 });
 
 test('sum of skill levels includes basic attack and passives once, excluding unowned derived skills',()=>{

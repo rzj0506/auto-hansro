@@ -5,12 +5,12 @@ const C=require('../src/ro-survivors-helper.user.js');
 const config=patch=>C.validateConfig({...C.DEFAULTS,...patch});
 
 test('legacy config keeps three spells and new job-profile data is independently validated',()=>{
-  const old=config({fourth:'soul_strike',priorities:{potion:'p_cd'}});
-  assert.deepEqual([old.first,old.second,old.third],C.FIXED);assert.equal(old.profileJob,'');assert.deepEqual(old.jobProfiles,{});
+  const old=C.validateConfig({fourth:'soul_strike',sixth:'napalm',skillSlots:4,priorities:{potion:'p_cd'}});
+  assert.deepEqual(old.skillPriorities.split('\n'),[...C.FIXED,'soul_strike','napalm']);assert.equal(old.profileJob,'');assert.deepEqual(old.jobProfiles,{});
   const cfg=config({profileJob:'swordsman',jobProfiles:{mage:{first:'firebolt',priorities:{potion:'p_cd'}},swordsman:{first:'bash',firstGlobal:false,priorities:{potion:'p_hp'}}}});
-  assert.equal(cfg.jobProfiles.swordsman.first,'bash');assert.equal(cfg.jobProfiles.swordsman.enabled,undefined);
+  assert.equal(cfg.jobProfiles.swordsman.skillPriorities,'bash\ncoldbolt\nlightning');assert.equal(cfg.jobProfiles.swordsman.enabled,undefined);
   cfg.jobProfiles.swordsman.priorities.potion='p_dmg';assert.equal(cfg.jobProfiles.mage.priorities.potion,'p_cd');
-  assert.equal(C.validateConfig(JSON.parse(JSON.stringify(cfg))).jobProfiles.swordsman.first,'bash');
+  assert.equal(C.validateConfig(JSON.parse(JSON.stringify(cfg))).jobProfiles.swordsman.skillPriorities,'bash\ncoldbolt\nlightning');
 });
 
 test('job identity uses actual promotion before base class and rejects malformed IDs',()=>{
@@ -43,14 +43,14 @@ test('migration prefers an existing base profile, seeds missing families, and ke
   } };
   const migrated = C.restoreConfig(old);
   assert.equal(migrated.profileJob, 'mage');
-  assert.equal(migrated.first, 'old-warlock');
+  assert.equal(migrated.skillPriorities.split('\n')[0], 'old-warlock');
   assert.equal(migrated.priorities.potion, 'p_cd');
-  assert.equal(migrated.jobProfiles.archer.first, 'base-archer');
-  assert.equal(migrated.jobProfiles.swordsman.first, 'old-knight');
-  assert.equal(migrated.jobProfiles.wizard.first, 'old-wizard');
-  assert.equal(migrated.jobProfiles.ranger.first, 'old-ranger');
-  assert.equal(C.restoreConfig({ ...old, jobProfiles: { ...old.jobProfiles, mage: { first: 'base-mage' } } }).first, 'base-mage');
-  assert.equal(C.restoreConfig({ profileJob: 'rebellion', first: 'triple_action' }).jobProfiles.gunslinger.first, 'triple_action');
+  assert.equal(migrated.jobProfiles.archer.skillPriorities.split('\n')[0], 'base-archer');
+  assert.equal(migrated.jobProfiles.swordsman.skillPriorities.split('\n')[0], 'old-knight');
+  assert.equal(migrated.jobProfiles.wizard.skillPriorities.split('\n')[0], 'old-wizard');
+  assert.equal(migrated.jobProfiles.ranger.skillPriorities.split('\n')[0], 'old-ranger');
+  assert.equal(C.restoreConfig({ ...old, jobProfiles: { ...old.jobProfiles, mage: { first: 'base-mage' } } }).skillPriorities.split('\n')[0], 'base-mage');
+  assert.equal(C.restoreConfig({ profileJob: 'rebellion', first: 'triple_action' }).jobProfiles.gunslinger.skillPriorities.split('\n')[0], 'triple_action');
   assert.deepEqual(C.restoreConfig(JSON.parse(JSON.stringify(migrated))), migrated);
   const edited = C.restoreConfig({ ...migrated, skillReroll: false });
   assert.equal(edited.skillReroll, false);
@@ -68,16 +68,16 @@ test('native update action is global, opt-in and validated on import', () => {
 });
 
 test('profile captures skill/chest choices but leaves movement, repeat, speed and timer global',()=>{
-  const p=C.profileSettings(config({first:'bash',autoDoubleSpeed:true,timedExitEnabled:true}));
-  assert.equal(p.first,'bash');assert(p.priorities);assert.equal(p.autoDoubleSpeed,undefined);assert.equal(p.timedExitEnabled,undefined);assert.equal(p.repeat,undefined);
+  const p=C.profileSettings(config({skillPriorities:'bash',autoDoubleSpeed:true,timedExitEnabled:true}));
+  assert.equal(p.skillPriorities,'bash');assert(p.priorities);assert.equal(p.autoDoubleSpeed,undefined);assert.equal(p.timedExitEnabled,undefined);assert.equal(p.repeat,undefined);
 });
 
-test('non-mage profiles choose configured skills or any new skill when first slots are blank',()=>{
+test('non-mage profiles prefer the listed skills and fall back to other selectable skills',()=>{
   const registry={bash:{name:'狂擊'},magnum:{name:'怒爆'},firebolt:{name:'火箭術'}};
   const cards=[{id:'firebolt',isNew:true,index:0,rarity:3,lines:''},{id:'magnum',isNew:true,index:1,rarity:0,lines:''}];
-  assert.equal(C.chooseSkill(cards,['bash'],config({first:'bash',second:'magnum',third:'heal',fourth:'sword'}),registry).id,'magnum');
-  assert(C.chooseSkill(cards,['bash'],config({first:'',second:'',third:'',fourth:''}),registry));
-  assert.equal(C.chooseSkill(cards,['bash','heal'],{...config({first:'',second:'',third:''}),skillSlots:2},registry),null);
+  assert.equal(C.chooseSkill(cards,['bash'],config({skillPriorities:'bash\nmagnum\nheal\nsword'}),registry).id,'magnum');
+  assert(C.chooseSkill(cards,['bash'],config({skillPriorities:''}),registry));
+  assert.equal(C.chooseSkill(cards,['bash','heal'],config({skillPriorities:''}),registry,{slotLimit:2}),null);
 });
 
 test('timed exit defaults off, validates ranges and is mutually exclusive with campaign',()=>{

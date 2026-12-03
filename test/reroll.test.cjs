@@ -354,19 +354,22 @@ test('second-chapter expeditions switch chapter before lap and follow native pro
   } finally { f.close(); }
 });
 
-test('skill fields and long settings start collapsed and still save through the expanded panel', async () => {
+test('skills panel saves the ordered list and can append a searchable skill', async () => {
   const f = await browserFixture({});
   try {
-    const panel = f.ui.querySelector('#panel'), fields = ['first', 'second', 'third', 'fourth', 'fifth', 'skillSlots'];
+    const panel = f.ui.querySelector('#panel'), editor = panel.querySelector('[data-setting="skillPriorities"]');
     const group = f.ui.querySelector('#job-profile').closest('details');
     assert.equal(panel.querySelectorAll('details[open]').length, 0);
-    assert(fields.every(key => group.contains(panel.querySelector(`[data-setting="${key}"]`))));
+    assert(group.contains(editor));
+    assert.equal(group.querySelector('[name="skillSlots"]'),null);
     group.querySelector('summary').click();
     assert.equal(group.open, true);
-    f.setting('first', 'soul_strike');
+    f.setting('skillPriorities', 'soul_strike\nfirebolt');
+    f.ui.querySelector('#skill-priority-add').value = '普攻（所有武器）';
+    f.ui.querySelector('#skill-priority-add-button').click();
     group.querySelector('summary').click();
     assert.equal(group.open, false);
-    assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).first, 'soul_strike');
+    assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).skillPriorities, 'soul_strike\nfirebolt\n普攻（所有武器）');
   } finally { f.close(); }
 });
 
@@ -794,7 +797,7 @@ test('new level rules are independent in the UI and survive per-job settings exp
  }finally{f.close();}
 });
 
-test('actual skill picker selects ordinary fixed target upgrade over legendary damage',async()=>{
+test('actual skill picker uses the configured order ahead of rarity and upgrade effects',async()=>{
   const f=await browserFixture({rarityFirst:true});
   try{
     const d=f.w.document,picker=d.querySelector('#picker');let picked=-1;
@@ -802,7 +805,7 @@ test('actual skill picker selects ordinary fixed target upgrade over legendary d
     d.querySelector('#pk-cards').innerHTML=[['火箭術','傳說','傷害 +60%'],['冰箭術','普通','+1 目標']].map(([name,rarity,line])=>
       `<div class="pk-slot"><button class="pk-card"><span class="pk-name">${name}</span><span class="pk-badge">${rarity}</span><span class="pk-lines">${line}</span></button></div>`).join('');
     [...picker.querySelectorAll('.pk-card')].forEach((button,i)=>button.onclick=()=>{picked=i;picker.classList.add('hidden')});
-    f.advance(100);f.advance(1100);assert.equal(picked,1);
+    f.advance(100);f.advance(1100);assert.equal(picked,0);
   }finally{f.close();}
 });
 
@@ -1406,18 +1409,18 @@ test('job profiles migrate old mage setup and independently retain skills, chest
   const f=await browserFixture({fourth:'soul_strike',priorities:{potion:'p_cd'},autoDoubleSpeed:true});let saved;
   try{
     const mage={...f.game,classDef:{id:'mage',name:'魔法師',start:'firebolt'},slots:['firebolt']};f.hooks.start[0](mage);
-    assert.equal(f.ui.querySelector('#job-profile').value,'mage');assert.match(f.ui.querySelector('[data-setting="fourth"]').value,/soul_strike/);
+    assert.equal(f.ui.querySelector('#job-profile').value,'mage');assert.match(f.ui.querySelector('[data-setting="skillPriorities"]').value,/soul_strike/);
     const sword={...f.game,classDef:{id:'swordsman',name:'劍士',start:'bash'},slots:['bash']};f.hooks.start[0](sword);
-    assert.equal(f.ui.querySelector('[data-setting="first"]').value,'');assert.equal(f.ui.querySelector('[data-priority="potion"]').value,'');
-    f.setting('first','bash');f.setting('fourth','magnum');f.setting('skillReroll',false);
+    assert.equal(f.ui.querySelector('[data-setting="skillPriorities"]').value,'');assert.equal(f.ui.querySelector('[data-priority="potion"]').value,'');
+    f.setting('skillPriorities','bash\nmagnum');f.setting('skillReroll',false);
     const area=f.ui.querySelector('[data-priority="potion"]');area.value='p_hp';area.dispatchEvent(new f.w.Event('input',{bubbles:true}));
     f.hooks.start[0]({...mage});assert.match(f.ui.querySelector('[data-priority="potion"]').value,/p_cd/);assert.equal(f.ui.querySelector('[data-setting="skillReroll"]').checked,true);
-    f.hooks.start[0]({...sword});assert.equal(f.ui.querySelector('[data-setting="first"]').value,'bash');assert.match(f.ui.querySelector('[data-priority="potion"]').value,/p_hp/);
+    f.hooks.start[0]({...sword});assert.equal(f.ui.querySelector('[data-setting="skillPriorities"]').value,'bash\nmagnum');assert.match(f.ui.querySelector('[data-priority="potion"]').value,/p_hp/);
     assert.equal(f.ui.querySelector('[data-setting="skillReroll"]').checked,false);assert.equal(f.ui.querySelector('[data-setting="autoDoubleSpeed"]').checked,true);
     f.ui.querySelector('#export').click();saved=JSON.parse(f.ui.querySelector('#config').value);
-    assert.equal(saved.jobProfiles.shared.fourth,'soul_strike');assert.equal(saved.jobProfiles.mage.priorities.potion,'p_cd');
+    assert.equal(saved.jobProfiles.shared.skillPriorities,[...C.FIXED,'soul_strike'].join('\n'));assert.equal(saved.jobProfiles.mage.priorities.potion,'p_cd');
   }finally{f.close();}
-  const r=await browserFixture(saved);try{assert.equal(r.ui.querySelector('#job-profile').value,'swordsman');assert.equal(r.ui.querySelector('[data-setting="first"]').value,'bash');}finally{r.close();}
+  const r=await browserFixture(saved);try{assert.equal(r.ui.querySelector('#job-profile').value,'swordsman');assert.equal(r.ui.querySelector('[data-setting="skillPriorities"]').value,'bash\nmagnum');}finally{r.close();}
 });
 
 test('base job settings are shared across promotions and only nine base jobs can be edited', async () => {
@@ -1428,16 +1431,16 @@ test('base job settings are shared across promotions and only nine base jobs can
     assert.deepEqual([...select.options].map(option => option.value), ['swordsman', 'mage', 'archer', 'acolyte', 'thief', 'merchant', 'taekwon', 'ninja', 'gunslinger']);
     const base = { ...f.game, classDef: { id: 'mage', name: '魔法師', start: 'firebolt' }, slots: ['firebolt'] };
     f.hooks.start[0](base);
-    f.setting('fourth', 'napalm');
+    f.setting('skillPriorities', 'napalm');
     f.hooks.start[0]({ ...base, look: { promotion: 'wizard' } });
     assert.equal(select.value, 'mage');
-    assert.match(f.ui.querySelector('[data-setting="fourth"]').value, /napalm/);
-    f.setting('fourth', 'soul_strike');
+    assert.match(f.ui.querySelector('[data-setting="skillPriorities"]').value, /napalm/);
+    f.setting('skillPriorities', 'soul_strike');
     const potion = f.ui.querySelector('[data-priority="potion"]');
     potion.value = 'p_cd'; potion.dispatchEvent(new f.w.Event('input', { bubbles: true }));
     f.hooks.start[0]({ ...base, classDef: { id: 'warlock', base: 'wizard' }, promotion: 'warlock' });
     assert.equal(select.value, 'mage');
-    assert.match(f.ui.querySelector('[data-setting="fourth"]').value, /soul_strike/);
+    assert.match(f.ui.querySelector('[data-setting="skillPriorities"]').value, /soul_strike/);
     assert.match(potion.value, /p_cd/);
     select.value = 'archer'; select.dispatchEvent(new f.w.Event('change', { bubbles: true }));
     assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).enabled, false);
@@ -1448,7 +1451,7 @@ test('base job settings are shared across promotions and only nine base jobs can
     f.ui.querySelector('#export').click();
     const exported = JSON.parse(f.ui.querySelector('#config').value);
     assert.deepEqual(Object.keys(exported.jobProfiles).sort(), ['archer', 'mage', 'shared']);
-    assert.equal(exported.jobProfiles.mage.fourth, 'soul_strike');
+    assert.equal(exported.jobProfiles.mage.skillPriorities, 'soul_strike');
   } finally { f.close(); }
 });
 
@@ -1464,9 +1467,9 @@ test('actual non-mage skill picker accepts its job skill with blank generic targ
 
 test('profile import/export retains all jobs and shared-copy changes only the selected profile',async()=>{
   const f=await browserFixture({fourth:'napalm'});try{
-    f.hooks.start[0]({...f.game,classDef:{id:'swordsman',name:'劍士',start:'bash'}});f.setting('first','bash');
-    f.ui.querySelector('#copy-shared-profile').click();assert.equal(f.ui.querySelector('[data-setting="first"]').value,'firebolt');assert.match(f.ui.querySelector('[data-setting="fourth"]').value,/napalm/);
-    f.ui.querySelector('#export').click();const exported=JSON.parse(f.ui.querySelector('#config').value);assert.equal(exported.jobProfiles.shared.first,'firebolt');
+    f.hooks.start[0]({...f.game,classDef:{id:'swordsman',name:'劍士',start:'bash'}});f.setting('skillPriorities','bash');
+    f.ui.querySelector('#copy-shared-profile').click();assert.match(f.ui.querySelector('[data-setting="skillPriorities"]').value,/firebolt/);assert.match(f.ui.querySelector('[data-setting="skillPriorities"]').value,/napalm/);
+    f.ui.querySelector('#export').click();const exported=JSON.parse(f.ui.querySelector('#config').value);assert.equal(exported.jobProfiles.shared.skillPriorities.split('\n')[0],'firebolt');
     f.ui.querySelector('#import').click();assert.equal(f.ui.querySelector('#job-profile').value,'swordsman');assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).enabled,false);
   }finally{f.close();}
 });

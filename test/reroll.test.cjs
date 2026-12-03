@@ -797,6 +797,69 @@ test('new level rules are independent in the UI and survive per-job settings exp
  }finally{f.close();}
 });
 
+test('ordinary picker keeps the configured delay while fast picker waits only for the native unlock', async () => {
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  for (const fast of [false, true]) {
+    const f = await browserFixture({ delay: 1000 });
+    try {
+      const d = f.w.document, picker = d.querySelector('#picker');
+      picker.classList.remove('hidden'); picker.classList.toggle('fp-fast', fast);
+      d.querySelector('#pk-title').textContent = 'Level Up!';
+      d.querySelector('#pk-cards').innerHTML = '<div class="pk-slot"><button class="pk-card"><span class="pk-name">火箭術</span></button><button data-yes>確認</button></div>';
+      const card = d.querySelector('.pk-card'), slot = card.closest('.pk-slot');
+      const clicks = [];
+      card.onclick = () => {
+        clicks.push(['pick', f.w.performance.now()]);
+        f.w.setTimeout(() => slot.classList.add('asking'), 160);
+      };
+      slot.querySelector('[data-yes]').onclick = () => clicks.push(['confirm', f.w.performance.now()]);
+      if (!fast) f.advance(100);
+      await flush();
+      f.advance(fast ? 150 : 999, !fast);
+      assert.deepEqual(clicks, []);
+      f.advance(1, !fast);
+      assert.deepEqual(clicks, [['pick', fast ? 151 : 1100]]);
+      f.advance(160, !fast);
+      await flush();
+      if (!fast) {
+        assert.equal(clicks.length, 1);
+        f.advance(81);
+      }
+      assert.deepEqual(clicks.at(-1), ['confirm', fast ? 311 : 1341]);
+      f.advance(100);
+      assert.equal(clicks.length, 2);
+    } finally { f.close(); }
+  }
+});
+
+test('fast skills can reroll at once and wait for the new offer before choosing', async () => {
+  const f = await browserFixture({ delay: 1000, maxRerolls: 1 });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  try {
+    const d = f.w.document, picker = d.querySelector('#picker'), cards = d.querySelector('#pk-cards');
+    const clicks = [];
+    function draw(name) {
+      cards.innerHTML = '<div class="pk-slot"><button class="pk-card"><span class="pk-name"></span></button></div>';
+      cards.querySelector('.pk-name').textContent = name;
+      cards.querySelector('.pk-card').onclick = () => clicks.push(['pick', f.w.performance.now()]);
+    }
+    d.querySelector('#pk-title').textContent = 'Level Up!';
+    d.querySelector('#pk-bar').innerHTML = '<button class="pk-act">重抽</button>';
+    d.querySelector('#pk-bar button').onclick = () => {
+      clicks.push(['reroll', f.w.performance.now()]);
+      draw('火箭術');
+    };
+    picker.classList.remove('hidden'); picker.classList.add('fp-fast');
+    draw('未知技能');
+    await flush();
+    assert.deepEqual(clicks, [['reroll', 0]]);
+    f.advance(150, false);
+    assert.equal(clicks.length, 1);
+    f.advance(1, false);
+    assert.deepEqual(clicks, [['reroll', 0], ['pick', 151]]);
+  } finally { f.close(); }
+});
+
 test('actual skill picker uses the configured order ahead of rarity and upgrade effects',async()=>{
   const f=await browserFixture({rarityFirst:true});
   try{

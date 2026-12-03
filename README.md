@@ -1,10 +1,14 @@
 # ro.hans幸存者助手
 
-基于用户提供的 **v1.3.0** 开发，当前版本 **v1.14.8**，适用于 <https://ro.hans-webgametw.com/> 和 <https://ycwin168.com/>。
+基于用户提供的 **v1.3.0** 开发，当前版本 **v1.14.9**，适用于 <https://ro.hans-webgametw.com/> 和 <https://ycwin168.com/>。
 
 [安装／更新脚本](https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.user.js) · [更新元数据](https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.meta.js)
 
 使用 Tampermonkey 安装后刷新游戏。首次使用保持暂停，按 F9 展开面板，按 F8 启动／暂停。安装改名后的脚本时，请停用原来的“RO 倖存者：三系法術與寶箱助手”，避免两个版本同时运行。
+
+## 快速选卡
+
+在游戏选牌窗口开启「翻牌特效關閉」。助手识别到快速翻牌后，选牌从游戏约 150 毫秒的原生锁结束时开始，重抽和放逐可在按钮就绪后直接进行。出现换牌确认时，助手在原生确认按钮可用时处理。普通翻牌继续使用面板中的「一般翻牌選卡等待」。
 
 ## 游戏新版本提示
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ro.hans幸存者助手
 // @namespace    ro-survivors-local-helper
-// @version      1.14.8
+// @version      1.14.9
 // @description  支援 HANS 與傑瑞版，按職業設定技能與寶箱優先級、自動遠征與分等級拾取。
 // @match        https://ro.hans-webgametw.com/*
 // @match        https://ycwin168.com/*
@@ -16,7 +16,9 @@
 
 (() => {
   'use strict';
-  const VERSION = '1.14.8';
+  const VERSION = '1.14.9';
+  // 原生快速翻牌使用嚴格大於 150 ms 的入場鎖。
+  const FAST_PICK_DELAY = 151;
   const BASIC_ANY = '__basic__';
   const FIXED = ['firebolt', 'coldbolt', 'lightning'];
   const LEGACY_SKILL_FIELDS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth'];
@@ -678,6 +680,7 @@ self.onmessage = event => {
     mailSeen: new WeakSet(), mailQueue: [], mailDigest: null, mailBusy: false, mailNextAt: 0, mailStatus: '尚未發送郵件', mailAccepted: 0,
   };
   let root, panel, ui, interval, attachTimer;
+  let pickerWake = null;
   const $ = selector => document.querySelector(selector);
   const text = (element, selector) => element?.querySelector(selector)?.textContent?.trim() || '';
   const editingSettings = () => !panel?.hidden && /^(INPUT|TEXTAREA|SELECT)$/.test(ui?.activeElement?.tagName);
@@ -1098,7 +1101,21 @@ self.onmessage = event => {
     if (/升級|升级|level\s*up/i.test(title)) return 'skill';
     return '';
   }
+  function watchFastPicker() {
+    const picker = $('#picker'), cards = picker?.querySelector('#pk-cards');
+    if (!cards) return;
+    const observer = new MutationObserver(() => {
+      if (cfg.enabled && picker.classList.contains('fp-fast') && !picker.classList.contains('hidden')) tick();
+    });
+    observer.observe(picker, { attributes: true, attributeFilter: ['class'] });
+    observer.observe(cards, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'disabled'] });
+  }
+  function clearPickerWake() {
+    if (pickerWake === null) return;
+    clearTimeout(pickerWake); pickerWake = null;
+  }
   function resetPicker() {
+    clearPickerWake();
     state.pickerNode = null; state.pickerType = ''; state.chestToken = null; state.pending = null; state.used = 0; state.skillUsed = 0; state.activeOffer = null;
   }
   function observeOffers(game) {
@@ -1329,19 +1346,23 @@ self.onmessage = event => {
     const buttons = [...picker.querySelectorAll('#pk-cards .pk-card')];
     if (!buttons.length) return;
     if (buttons[0] !== state.pickerNode) {
+      clearPickerWake();
       state.pickerNode = buttons[0]; state.born = now; state.pending = null;
     }
-    const cards = buttons.map((b, i) => readCard(b, i, kind));
-    if (now - state.born < cfg.delay) return; // 遊戲有 380 + 卡數 ×120 ms 的入場鎖。
+    const fast = picker.classList.contains('fp-fast');
+    if (!fast && now - state.born < cfg.delay) return;
     if (state.pending) {
       if (state.pending.type === 'pick') {
-        const card = cards.find(c => c.button === state.pending.button);
-        const yes = card?.slotEl?.classList.contains('asking') && card.slotEl.querySelector('[data-yes]');
-        if (yes && now - state.pending.at > 240 && !state.pending.confirmed) { yes.click(); state.pending.confirmed = true; return; }
+        const slot = buttons.find(button => button === state.pending.button)?.closest('.pk-slot');
+        const yes = slot?.classList.contains('asking') && slot.querySelector('[data-yes]');
+        if (yes && !yes.disabled && !state.pending.confirmed && (fast || now - state.pending.at > 240)) {
+          state.pending.confirmed = true; yes.click(); return;
+        }
       }
       if (now - state.pending.at > 3000) log('操作後頁面未更新；暫停此組操作，請手動處理或按「重新識別」');
       return;
     }
+    const cards = buttons.map((b, i) => readCard(b, i, kind));
     if (kind === 'skill') {
       const owned = ownedSkills();
       const basic = basicAttackId();
@@ -1351,7 +1372,7 @@ self.onmessage = event => {
         banished.banish.click(); rememberOfferRedraw(kind); log(`放逐${banished.id === basic ? '普攻' : '已擁有技能'}：${banished.name}；本局不再出現其升級`); return;
       }
       const selected = chooseSkill(cards, owned, cfg, state.registry, { basicId: basic, slotLimit: skillSlotLimit(state.game) });
-      if (selected) return pick(selected, now);
+      if (selected) return pick(selected, now, '', fast);
       const deck = deckButton(picker);
       const left = state.game?.perksLeft?.reroll ?? Number(text(deck, 'small') || 0);
       if (cfg.skillReroll && deck && state.skillUsed < cfg.maxRerolls && (left === undefined || left > cfg.reserveDeck)) {
@@ -1364,7 +1385,7 @@ self.onmessage = event => {
     const deck = deckButton(picker), left = state.game?.perksLeft;
     const cardLeft = Math.max(0, ...cards.map(c => Number(text(c.reroll, 'small') || 0)));
     const result = chestDecision(cards, cfg, { used: state.used, card: left?.reroll_card ?? cardLeft, deck: left?.reroll ?? Number(text(deck, 'small') || 0) }, !!deck, state.catalog, ownedChestSlots(), readChestContext());
-    if (result.type === 'pick') return pick(result.card, now, result.reason);
+    if (result.type === 'pick') return pick(result.card, now, result.reason, fast);
     if (result.type === 'wait') { log(result.reason); return; }
     if (result.type === 'banish') {
       if (!result.card.banish?.isConnected || result.card.banish.disabled) return;
@@ -1376,8 +1397,14 @@ self.onmessage = event => {
     state.pending = { type: result.type, at: now };
     button.click(); rememberOfferRedraw(kind); log(`${result.reason}；${result.type === 'card' ? '重抽單張：' + result.card.name : '重抽整組'}（本箱 ${state.used}/${cfg.maxRerolls}）`);
   }
-  function pick(card, now, reason = '') {
+  function pick(card, now, reason = '', fast = false) {
     if (!card.button.isConnected || card.button.disabled) return;
+    const wait = FAST_PICK_DELAY - (now - state.born);
+    if (fast && wait > 0) {
+      if (pickerWake === null) pickerWake = setTimeout(() => { pickerWake = null; tick(); }, Math.ceil(wait));
+      return;
+    }
+    clearPickerWake();
     state.pending = { type: 'pick', at: now, button: card.button, confirmed: false };
     card.button.click(); log(`選取：${card.name}（${({ 0: '普通', 0.5: '優良', 1: '稀有', 2: '史詩', 3: '傳說' })[card.rarity]}）${reason ? '；' + reason : ''}`);
   }
@@ -2228,7 +2255,8 @@ self.onmessage = event => {
       <label>尋找寶箱最大距離<input data-setting="chestRange" type="number" min="100" max="12000"></label>
       <label>尋找掉落物最大距離<input data-setting="lootRange" type="number" min="100" max="12000"></label>
       <label>組隊掉落分配<select data-setting="partyRoll"><option value="greed">貪婪</option><option value="need">需求</option><option value="pass">放棄</option><option value="manual">等待手動</option></select></label>
-      <label>每次選卡等待毫秒<input data-setting="delay" type="number" min="850" max="5000"></label>
+      <label>一般翻牌選卡等待（毫秒）<input data-setting="delay" type="number" min="850" max="5000"></label>
+      <small>在遊戲勾選「翻牌特效關閉」後，助手會在原生解鎖時立即選卡。</small>
       <p class="hint">安全目標中優先寶箱與磁鐵，再拾取其他掉落。方向鍵／WASD 或畫面點擊後讓出操作 3 秒。背景模式會暫時關閉遊戲「離開自動暫停」，並用背景時鐘繼續運行；保留手動暫停。瀏覽器凍結／卸載分頁或電腦休眠仍會中斷。</p>
       </details>
       <details><summary>診斷與日誌</summary>
@@ -2387,6 +2415,7 @@ self.onmessage = event => {
       try { cfg = restoreConfig(JSON.parse(ui.querySelector('#config').value)); cfg.enabled = false; stopMove(); releaseTownKeys(); state.expeditionProbe = null; state.farmPlan = null; state.timedExit = null; state.flow = null; state.savedBatch = null; state.savedHold = false; state.launchStage = ''; state.launchLap = 0; state.launchPending = false; resetAutoSpeed(); syncBackground(); save(); populate(); log('設定已匯入，保持暫停'); } catch (error) { log(`匯入失敗：${error.message}`); }
     };
     populateMailSettings(); populate(); refreshCatalog();
+    watchFastPicker();
     interval = setInterval(tick, 100); setInterval(renderStatus, 500);
     attach(); attachTimer = setInterval(attach, 5000);
   }

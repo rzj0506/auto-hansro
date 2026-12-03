@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ro.hans幸存者助手
 // @namespace    ro-survivors-local-helper
-// @version      1.14.8
+// @version      1.14.9
 // @description  支援 HANS 與傑瑞版，按職業設定技能與寶箱優先級、自動遠征與分等級拾取。
 // @match        https://ro.hans-webgametw.com/*
 // @match        https://ycwin168.com/*

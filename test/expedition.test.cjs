@@ -68,7 +68,7 @@ test('unknown map or empty native list never advances, and unknown clear state n
 });
 
 test('only explicit native gear-score failures trigger farming, with other unmet requirements excluded', () => {
-  for (const text of ['✗ 裝備分數 8000（目前 7000）', '装备评分 8000', 'Gearscore 8000 (you have 7000)', 'Gearscore 8000 (você tem 7000)']) assert.equal(C.gearOnlyBlocked([text]), true);
+  for (const text of ['✗ 裝備分數 8000（目前 7000）', '装备评分 8000', '✗ 戰力 8000（目前 7000）', '战力门槛 8000', 'GS: 8000', 'Gearscore 8000 (you have 7000)', 'Gearscore 8000 (você tem 7000)']) assert.equal(C.gearOnlyBlocked([text]), true);
   for (const failed of [[], ['Job Lv 50'], ['裝備分數 8000', '打倒 MVP'], ['Gearscore 8000', '完成劇情']]) assert.equal(C.gearOnlyBlocked(failed), false);
 });
 

@@ -36,12 +36,13 @@ test('priority picker prevents duplicate IDs or names but preserves distinct IDs
   assert.equal(C.appendPriorityTier('範圍藥水 [p_area]','範圍藥水 [p_reach]',0).added,true);
 });
 
-for(const id of C.FIXED) for(const rarityFirst of [false,true])test(`${id} target upgrade outranks legendary damage with rarityFirst=${rarityFirst}`,()=>{
-  const cards=[card(id,3,'傷害 +60%',0),card(id,0,'+1 目標',1)];
-  assert.equal(C.chooseSkill(cards,C.FIXED,cfg({rarityFirst})).index,1);
+test('same-skill rarity beats target effects, with effects used after rarity and level', () => {
+  const normalTarget = card('firebolt',0,'+1 目標',1);
+  assert.equal(C.chooseSkill([card('firebolt',3,'傷害 +60%'),normalTarget],C.FIXED,cfg()).index,0);
+  assert.equal(C.chooseSkill([card('firebolt',0,'傷害 +60%'),normalTarget],C.FIXED,cfg()).index,1);
 });
 
-test('skill priority is applied before upgrade effects or rarity, with target upgrades first within one priority',()=>{
+test('skill priority is applied before rarity or upgrade effects',()=>{
   const cards=[card('soul_strike',3,'新技能',0,{isNew:true}),card('firebolt',0,'+1 目標',1)];
   assert.equal(C.chooseSkill(cards,C.FIXED,cfg()).id,'firebolt');
   assert.equal(C.chooseSkill([card('firebolt',0,'+1 目標'),card('coldbolt',3,'+2 目標',1)],C.FIXED,cfg()).id,'firebolt');
@@ -53,9 +54,21 @@ test('skill priority is applied before upgrade effects or rarity, with target up
 
 test('target text on a new skill or on non-fixed skills does not receive the fixed-upgrade override',()=>{
   const fresh=card('lightning',0,'攻擊多個目標',1,{isNew:true});
-  for(const rarityFirst of [false,true]) assert.equal(C.chooseSkill([card('firebolt',3,'傷害 +60%'),fresh],['firebolt','coldbolt'],cfg({rarityFirst})).id,'firebolt');
+  assert.equal(C.chooseSkill([card('firebolt',3,'傷害 +60%'),fresh],['firebolt','coldbolt'],cfg()).id,'firebolt');
   const owned=[...C.FIXED,'soul_strike'];
   assert.equal(C.chooseSkill([card('firebolt',3,'傷害 +60%'),card('soul_strike',0,'+2 目標',1)],owned,cfg()).id,'firebolt');
+});
+
+test('parallel skill priorities prefer rarity, then the lowest current level', () => {
+  const owned = ['firebolt','coldbolt','napalm'];
+  const config = cfg({skillPriorities:'冷箭 [coldbolt] ｜ firebolt\nnapalm'});
+  const levels = { firebolt: 2, coldbolt: 9, napalm: 1 };
+  const pick = (...offer) => C.chooseSkill(offer,owned,config,{},{readLevel:id=>levels[id]}).id;
+  const low = card('firebolt',1,'傷害',1);
+  assert.equal(pick(low,card('coldbolt',2,'傷害'),card('napalm',3,'傷害')),'coldbolt');
+  assert.equal(pick(card('coldbolt',1,'+1 目標'),low,card('napalm',3,'傷害')),'firebolt');
+  levels.firebolt = 10;
+  assert.equal(pick(low,card('coldbolt',1,'傷害')),'coldbolt');
 });
 
 test('basic attack can be ranked across weapons and upgraded at the native skill limit', () => {

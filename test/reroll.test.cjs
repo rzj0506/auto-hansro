@@ -370,6 +370,11 @@ test('skills panel saves the ordered list and can append a searchable skill', as
     group.querySelector('summary').click();
     assert.equal(group.open, false);
     assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).skillPriorities, 'soul_strike\nfirebolt\n普攻（所有武器）');
+    f.ui.querySelector('#skill-priority-tier').value = '0';
+    f.ui.querySelector('#skill-priority-add').value = 'coldbolt';
+    f.ui.querySelector('#skill-priority-add-button').click();
+    assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).skillPriorities, 'soul_strike | coldbolt\nfirebolt\n普攻（所有武器）');
+    assert.match(editor.value.split('\n')[0], /soul_strike.*\|.*coldbolt/);
   } finally { f.close(); }
 });
 
@@ -861,7 +866,7 @@ test('fast skills can reroll at once and wait for the new offer before choosing'
 });
 
 test('actual skill picker uses the configured order ahead of rarity and upgrade effects',async()=>{
-  const f=await browserFixture({rarityFirst:true});
+  const f=await browserFixture();
   try{
     const d=f.w.document,picker=d.querySelector('#picker');let picked=-1;
     picker.classList.remove('hidden');d.querySelector('#pk-title').textContent='Level Up!';
@@ -870,6 +875,20 @@ test('actual skill picker uses the configured order ahead of rarity and upgrade 
     [...picker.querySelectorAll('.pk-card')].forEach((button,i)=>button.onclick=()=>{picked=i;picker.classList.add('hidden')});
     f.advance(100);f.advance(1100);assert.equal(picked,0);
   }finally{f.close();}
+});
+
+test('skill picker balances same-tier upgrades using current levels', async () => {
+  const f = await browserFixture({ skillPriorities: 'firebolt | coldbolt' });
+  try {
+    const d = f.w.document, picker = d.querySelector('#picker');
+    f.game.skillLevel = id => id === 'coldbolt' ? 2 : 5;
+    picker.classList.remove('hidden'); d.querySelector('#pk-title').textContent = 'Level Up!';
+    d.querySelector('#pk-cards').innerHTML = ['火箭術','冰箭術'].map(name => `<div class="pk-slot"><button class="pk-card"><span class="pk-name">${name}</span><span class="pk-badge">稀有</span></button></div>`).join('');
+    const clicks = [];
+    for (const button of picker.querySelectorAll('.pk-card')) button.onclick = () => { clicks.push(button.querySelector('.pk-name').textContent); picker.classList.add('hidden'); };
+    f.advance(100); f.advance(1100);
+    assert.deepEqual(clicks, ['冰箭術']);
+  } finally { f.close(); }
 });
 
 // Run the unmodified HANS boss cast against the actual userscript. Rendering,
@@ -1048,7 +1067,7 @@ test('hidden Worker pulses drive native bell countdown and shelter movement with
 
 // Current native unlock rules and tab handlers, with a simulated character and
 // gear score provider. No game progress or account data is changed outside tests.
-function expeditionScenario(f, { futureLap = false, gearNeed, requirements = true } = {}) {
+function expeditionScenario(f, { futureLap = false, gearNeed, requirements = true, gearLabel = '裝備分數', serverReject = () => false } = {}) {
   townMarkup(f);
   const fixture = require('./fixtures/native-stages.json'), d = f.w.document;
   const saved = JSON.parse(f.w.localStorage.getItem(STORAGE));
@@ -1093,7 +1112,7 @@ function expeditionScenario(f, { futureLap = false, gearNeed, requirements = tru
     const stage = fixture.stages[selected], need = native.tab() > 1 ? G.k(stage.id, native.tab()).gs : stage.gsMin;
     const req = (ok, text) => `<span class="stg-req ${ok ? 'ok' : 'no'}">${ok ? '✓' : '✗'} ${text}</span>`;
     d.querySelector('#stg-detail').innerHTML = !requirements ? '' : v.lapSkip ? '<span class="stg-req">劇情關卡，周目不用重打</span>' : [
-      v.needMvp ? req(v.mvpOk, '打倒前一關 MVP') : '', need ? req(v.gsOk, `裝備分數 ${need}（目前 ${char.gs}）`) : '',
+      v.needMvp ? req(v.mvpOk, '打倒前一關 MVP') : '', need ? req(v.gsOk, `${gearLabel} ${need}（目前 ${char.gs}）`) : '',
       stage.jobLvMin ? req(v.jobOk, `Job Lv ${stage.jobLvMin}`) : '', stage.story ? req(v.storyOk, '完成劇情') : '',
     ].join('');
     d.querySelector('#stg-go').disabled = !v.unlocked || native.tab() === 1 && (!v.storyOk || v.closed);
@@ -1110,7 +1129,15 @@ function expeditionScenario(f, { futureLap = false, gearNeed, requirements = tru
       d.querySelector('#npc-name').textContent = '高難度提醒'; d.querySelector('#npc-text').textContent = '高周目';
       d.querySelector('#npc-options').innerHTML = '<button>取消</button><button class="primary">入場</button>';
       d.querySelector('#npc-options .primary').onclick = () => {
-        const run = { stage: fixture.stages[selected].id, lap: native.tab() }; launches.push(run); actions.push('launch:' + run.stage);
+        const run = { stage: fixture.stages[selected].id, lap: native.tab() };
+        if (serverReject(run, char)) {
+          actions.push('server-gs:' + run.stage);
+          dialog.classList.add('hidden');
+          d.body.insertAdjacentHTML('beforeend', '<div id="ro-gsgate"><div><b>戰力不足</b><button>知道了</button></div></div>');
+          d.querySelector('#ro-gsgate button').onclick = () => d.querySelector('#ro-gsgate').remove();
+          return;
+        }
+        launches.push(run); actions.push('launch:' + run.stage);
         dialog.classList.add('hidden'); d.querySelector('#lobby-ui').classList.add('hidden');
         current = { ...f.game, player: { x: 500, y: 500, dead: false }, stageId: run.stage, difficulty: { lap: run.lap }, state: 'playing' };
         f.hooks.start[0](current);
@@ -1191,13 +1218,28 @@ test('fixed farming remains on the same native cleared map with campaign mode of
 test('native gear lock repeatedly farms current map, then advances when score is sufficient', async () => {
   const f = await browserFixture({ repeat: true, progression: true, expeditionLap: 4, expedition: 'payon_cave' });
   try {
-    const s = expeditionScenario(f); s.until(() => s.launches.length === 1); s.char.gs = 7000; s.finish(true);
+    const s = expeditionScenario(f, { gearLabel: '戰力門檻' }); s.until(() => s.launches.length === 1); s.char.gs = 7000; s.finish(true);
     s.until(() => s.launches.length === 2); assert.equal(s.launches[1].stage, 'payon_cave');
     assert.equal(f.ui.querySelector('[data-setting="expedition"]').value, 'payon_cave');
     assert.match(f.ui.querySelector('#repeat-status').textContent, /回刷/);
     s.finish(false); s.until(() => s.launches.length === 3); assert.equal(s.launches[2].stage, 'payon_cave');
     s.char.gs = 20000; s.finish(true); s.until(() => s.launches.length === 4); assert.equal(s.launches[3].stage, 'orcs');
     assert.equal(f.ui.querySelector('[data-setting="expedition"]').value, 'orcs');
+  } finally { f.close(); }
+});
+
+test('server gear rejection returns to the last map and retries after settlement', async () => {
+  const f = await browserFixture({ repeat: true, progression: true, expeditionLap: 4, expedition: 'payon_cave' });
+  try {
+    const s = expeditionScenario(f, { serverReject: (run, char) => run.stage === 'orcs' && char.gs < 30000 });
+    s.until(() => s.launches.length === 1); s.finish(true);
+    s.until(() => s.launches.length === 2, 60);
+    assert.deepEqual(s.launches[1], { stage: 'payon_cave', lap: 4 });
+    assert.equal(s.actions.filter(action => action === 'server-gs:orcs').length, 1);
+    assert.equal(f.w.document.querySelector('#ro-gsgate'), null);
+    s.char.gs = 40000; s.finish(true);
+    s.until(() => s.launches.length === 3, 60);
+    assert.deepEqual(s.launches[2], { stage: 'orcs', lap: 4 });
   } finally { f.close(); }
 });
 

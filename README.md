@@ -1,10 +1,14 @@
 # ro.hans幸存者助手
 
-基于用户提供的 **v1.3.0** 开发，当前版本 **v1.14.10**，适用于 <https://ro.hans-webgametw.com/> 和 <https://ycwin168.com/>。
+基于用户提供的 **v1.3.0** 开发，当前版本 **v1.14.11**，适用于 <https://ro.hans-webgametw.com/> 和 <https://ycwin168.com/>。
 
 [安装／更新脚本](https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.user.js) · [更新元数据](https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.meta.js)
 
 使用 Tampermonkey 安装后刷新游戏。首次使用保持暂停，按 F9 展开面板，按 F8 启动／暂停。安装改名后的脚本时，请停用原来的“RO 倖存者：三系法術與寶箱助手”，避免两个版本同时运行。
+
+## 按局内等级开启原生随机选牌
+
+在助手的「原生隨機選牌」填写局内角色等级。填 0 关闭自动触发。开启助手后，达到门槛且游戏已开放当前周目的原生「我很強，自動選」时，助手会触发并确认该开关。游戏随机处理本局剩余的技能牌和宝箱，本局内无法取消。下一局重新按等级门槛执行。此设置适用于所有职业。
 
 ## 快速选卡
 

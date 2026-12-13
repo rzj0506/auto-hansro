@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ro.hans幸存者助手
 // @namespace    ro-survivors-local-helper
-// @version      1.14.10
+// @version      1.14.11
 // @description  支援 HANS 與傑瑞版，按職業設定技能與寶箱優先級、自動遠征與分等級拾取。
 // @match        https://ro.hans-webgametw.com/*
 // @match        https://ycwin168.com/*
@@ -16,7 +16,7 @@
 
 (() => {
   'use strict';
-  const VERSION = '1.14.10';
+  const VERSION = '1.14.11';
   // 原生快速翻牌使用嚴格大於 150 ms 的入場鎖。
   const FAST_PICK_DELAY = 151;
   const BASIC_ANY = '__basic__';
@@ -59,7 +59,7 @@
     skillPriorities: FIXED.join('\n'), skillReroll: true, chestReroll: true,
     profileJob: '', jobProfiles: {}, gameUpdateAction: 'manual',
     chestFillFirst: true, chestSmartReroll: true,
-    storedOpenMode: 'manual',
+    storedOpenMode: 'manual', nativeAutoPickAtLevel: 0,
     deityOverrideEnabled: false, deityOverrides: '', deityBanishAfterPick: false, deityBanishTargets: '',
     skillLevelGate: false, skillSaveAtLevel: 100, chestLevelGate: false, chestSaveAtTotal: 50,
     autoEquip: false, autoSell: false, sellQualities: [], expeditionLap: 1,
@@ -491,7 +491,7 @@ self.onmessage = event => {
     if (['manual', 'skills', 'chests', 'both'].includes(raw.storedOpenMode)) out.storedOpenMode = raw.storedOpenMode;
     if (['card-deck', 'deck-card', 'card', 'deck', 'off'].includes(raw.rerollMode)) out.rerollMode = raw.rerollMode;
     if (['best', 'wait'].includes(raw.exhausted)) out.exhausted = raw.exhausted;
-    for (const [key, lo, hi] of [['maxRerolls', 0, 50], ['reserveCard', 0, 99], ['reserveDeck', 0, 99], ['delay', 850, 5000], ['safety', 25, 200], ['chestRange', 100, 12000], ['lootRange', 100, 12000], ['magnetInterval', 0, 600], ['stopChestPickupAtTotal', 0, 99999], ['stopXpPickupAtLevel', 0, 99999], ['deathMailDigestMinutes', 0, 1440], ['repeatLimit', 0, 9999], ['repeatDelay', 1500, 60000]]) {
+    for (const [key, lo, hi] of [['maxRerolls', 0, 50], ['reserveCard', 0, 99], ['reserveDeck', 0, 99], ['delay', 850, 5000], ['safety', 25, 200], ['chestRange', 100, 12000], ['lootRange', 100, 12000], ['magnetInterval', 0, 600], ['stopChestPickupAtTotal', 0, 99999], ['stopXpPickupAtLevel', 0, 99999], ['deathMailDigestMinutes', 0, 1440], ['nativeAutoPickAtLevel', 0, 99999], ['repeatLimit', 0, 9999], ['repeatDelay', 1500, 60000]]) {
       if (Number.isFinite(Number(raw[key]))) out[key] = clamp(Math.round(Number(raw[key])), lo, hi);
     }
     for (const slot of Object.keys(SLOT_NAMES)) if (typeof raw.priorities?.[slot] === 'string') out.priorities[slot] = raw.priorities[slot].slice(0, 5000);
@@ -672,6 +672,7 @@ self.onmessage = event => {
     postRun: null, finishedGame: null, townKeys: [], townPulse: null, townDispatch: false, npcApproach: null, nativeDispatch: false,
     townWorldViews: new WeakMap(), townWorldHooks: new WeakSet(), townScene: null, townCamera: null, townBridge: '等待原生廣場場景',
     speedDone: false, speedApplied: false, speedAttempted: false, speedAttemptAt: 0, speedStatus: '等待進入單人遠征',
+    nativeAutoPickAttempt: null,
     runJob: '', versionDialogs: new WeakSet(), lastVersionReloadAt: 0, timedExit: null, magnets: [], lastMagnetAt: 0, magnetsCollected: 0, magnetStatus: '',
     deitySeen: new WeakMap(),
     offerBooks: new WeakMap(), activeOffer: null, savedBatch: null, savedHold: false, savedOpenAt: -Infinity, manualSelection: null,
@@ -1016,6 +1017,7 @@ self.onmessage = event => {
     state.expeditionProbe = null; state.farmPlan = null;
     resetAutoSpeed();
     state.timedExit = null; state.savedBatch = null; state.savedHold = false; state.savedOpenAt = -Infinity; state.manualSelection = null;
+    state.nativeAutoPickAttempt = null;
     state.magnets = []; state.lastMagnetAt = 0; state.magnetsCollected = 0; state.magnetRoutes = new WeakMap(); state.magnetStatus = '';
     state.postRun = null; state.npcApproach = null; releaseTownKeys();
     syncBackground();
@@ -1205,7 +1207,7 @@ self.onmessage = event => {
   }
   function saveGameReady(native = nativeSaveApi()) {
     const g = state.game;
-    return !!(native && g && native.g === g && native.ok(g) && !g.coop && !g.replayMoves && !g.player?.dead && g.lootUntil < 0
+    return !!(native && g && native.g === g && native.ok(g) && !g.roAuto && !g.coop && !g.replayMoves && !g.player?.dead && g.lootUntil < 0
       && ['playing', 'levelup'].includes(g.state) && (!native.dom || visible($('#hud')) && !document.body.classList.contains('in-lobby')) && !window.RO_DEAD && !$('#ro-tab-dead'));
   }
   function setNativeSave(kind, value) {
@@ -1336,6 +1338,34 @@ self.onmessage = event => {
       return true;
     }
     return false;
+  }
+  function nativeAutoPickStep() {
+    if (visible($('#fp-confirm'))) { stopMove(); return true; }
+    const g = state.game, atLevel = cfg.nativeAutoPickAtLevel;
+    if (!atLevel || !g || g.roAuto || g.player?.dead || g.replayMoves || state.nativeAutoPickAttempt === g
+      || !Number.isInteger(g.level) || g.level < atLevel) return false;
+    const picker = $('#picker');
+    let input;
+    if (visible(picker)) {
+      if (g.state !== 'levelup' || picker.classList.contains('closing') || !visible($('#fp-auto-l'))) return false;
+      input = picker.querySelector('#fp-auto');
+    } else {
+      if (g.state !== 'playing' || !visible($('#hud'))) return false;
+      // 原生列的 hidden 表示周目或模式未解鎖；暫停面板本身可保持關閉。
+      input = $('#pause #fp-row-auto:not(.hidden) #fp-check-auto');
+    }
+    if (!input || input.type !== 'checkbox' || input.disabled || input.checked || input.getAttribute('aria-disabled') === 'true') return false;
+    state.nativeAutoPickAttempt = g;
+    stopMove();
+    input.click();
+    const dialog = $('#fp-confirm'), confirm = dialog?.querySelector('button#fp-yes');
+    if (text(dialog, '.ro-title') !== '我很強，自動選' || !visible(confirm) || confirm.disabled) return false;
+    confirm.click();
+    if (g.roAuto) {
+      state.savedBatch = null; state.savedHold = false; resetPicker();
+      log(`局內等級 ${g.level} 已開啟遊戲「我很強，自動選」`);
+    }
+    return true;
   }
   function actPicker(now) {
     const picker = $('#picker');
@@ -2035,11 +2065,13 @@ self.onmessage = event => {
       if (now - state.lastListRead > 1000) { state.lastListRead = now; if (visible($('#stages'))) readStages(); }
       if (bellStep(now)) { state.errorCount = 0; return; }
       if (collectReveal(now, victoryLootSeconds(state.game) > 0)) return;
-      if (levelSavingStep()) return;
+      if (nativeAutoPickStep()) return;
+      const nativePicking = !!state.game?.roAuto;
+      if (!nativePicking && levelSavingStep()) return;
       if (postRunStep(now)) return;
       if (repeatStep(now)) return;
-      if (storedStep(now)) return;
-      if (visible($('#picker'))) actPicker(now);
+      if (!nativePicking && storedStep(now)) return;
+      if (visible($('#picker'))) { if (!nativePicking) actPicker(now); }
       else { resetPicker(); movement(now); }
       state.errorCount = 0;
     } catch (error) {
@@ -2075,6 +2107,10 @@ self.onmessage = event => {
     ui.querySelector('#stored-skill').disabled = !saveGameReady(native) || g.state !== 'playing' || !saved.skill;
     ui.querySelector('#stored-chest').disabled = !saveGameReady(native) || g.state !== 'playing' || !saved.chest;
     ui.querySelector('#stored-keep').disabled = !saveGameReady(native) || g.state !== 'levelup' || !['lv', 'chest'].includes(native.curT);
+    ui.querySelector('#native-auto-pick-status').textContent = g?.roAuto && g.state !== 'over' ? '本局由遊戲隨機選牌'
+      : !cfg.nativeAutoPickAtLevel ? '' : state.nativeAutoPickAttempt && state.nativeAutoPickAttempt === g ? '未能確認開啟，請查看遊戲的選牌介面'
+      : g?.level >= cfg.nativeAutoPickAtLevel && g.state !== 'over' ? '已達設定等級，等待遊戲開放原生自動選'
+      : `等待局內角色達到 ${cfg.nativeAutoPickAtLevel} 級`;
     ui.querySelector('#timed-exit-status').textContent = !cfg.timedExitEnabled ? '定時刷卡未啟用' : state.timedExit
       ? `定時刷卡：${g?.state === 'over' ? '本局已結束，等待下一場' : state.timedExit.stage === 'collect' ? '收尾拾取中' : '等待原生結算'}` : `只在第 ${cfg.expeditionLap} 周目 ${cfg.expedition} 生效，局內 ${cfg.timedExitMinutes} 分鐘開始收尾`;
     ui.querySelector('#speed-status').textContent = !cfg.autoDoubleSpeed ? '自動2x未啟用' : state.speedApplied && g?.roSpd === 1
@@ -2222,6 +2258,10 @@ self.onmessage = event => {
       <small>兩項分別勾選、隨職業保存。未達標立即選牌，並自動拿出已保存的該類牌；達到閾值即保存，保留尚未選的牌。等級規則優先於自動開啟設定，適用於啟動助手且未選「全程手動」的類型。角色看局內等級；寶箱首張＝1級、+N＝N+1級，空欄＝0，五欄相加。手動開啟可接管，不會擅自丟棄牌。</small>
       <div class="buttons"><button id="stored-skill">立即開技能牌</button><button id="stored-chest">立即開寶箱</button><button id="stored-keep">繼續保存目前牌</button></div>
       <small id="stored-status"></small><br><small>保存開關與遊戲暫停選單同步。啟動助手後，預設只自動選已開啟的牌。只開一種時，原生連選若轉到另一種，助手會將其繼續保存。手動按「繼續保存」會暫緩本局自動開啟，按開啟／B 鍵或切換範圍可恢復；原生分頁可自由切換。面板按鈕先開所選類型，助手運行時限制連選範圍。保存偏好由遊戲全局保存，自動範圍隨職業保存。</small></details>
+      <details><summary>原生隨機選牌</summary>
+      <label>局內角色達到幾級後開啟「我很強，自動選」（0＝關閉）<input data-setting="nativeAutoPickAtLevel" type="number" min="0" max="99999" step="1"></label>
+      <small>適用於所有職業。需先通關遊戲當前章節的這個周目。啟動後，這一局的技能與寶箱交由遊戲隨機選擇，本局無法取消。</small><p id="native-auto-pick-status" class="hint"></p>
+      </details>
       <details><summary>升級選牌前放逐已有技能</summary>
       <div class="buttons"><button id="banish-toggle">啟動放逐</button><button id="exclude-toggle">啟用排除放逐的技能</button></div>
       <label><input data-setting="banishBasic" type="checkbox"> 同時放逐普攻的升級牌（不佔技能欄位）</label>
@@ -2382,7 +2422,7 @@ self.onmessage = event => {
         if (['skillLevelGate','skillSaveAtLevel','chestLevelGate','chestSaveAtTotal'].includes(key)) state.savedHold = false;
         if (['timedExitEnabled', 'timedExitMinutes', 'cleanupSeconds', 'expedition', 'expeditionLap', 'progression'].includes(key)) state.timedExit = null;
         if (key === 'autoDoubleSpeed') resetAutoSpeed();
-        if (['magnetInterval', 'stopChestPickupAtTotal', 'stopXpPickupAtLevel'].includes(key)) el.value = cfg[key];
+        if (['magnetInterval', 'stopChestPickupAtTotal', 'stopXpPickupAtLevel', 'nativeAutoPickAtLevel'].includes(key)) el.value = cfg[key];
         if (key === 'deathMailDigestMinutes') el.value = cfg.deathMailDigestMinutes;
         if (key === 'deathMailEnabled' && !cfg.deathMailEnabled) { state.mailQueue = state.mailQueue.filter(job => job.kind !== 'death'); saveMailDigest(null); }
         if (key === 'repeat' && !wasRepeat && cfg.repeat) state.runsStarted = 0;
@@ -2433,6 +2473,7 @@ self.onmessage = event => {
       const report = { version: VERSION, hostname: location.hostname, bridge: state.bridge, state: g?.state, background: cfg.background, backgroundClock: state.backgroundStatus, hidden: document.hidden, autoPause: state.settings?.autoPause, enemies: g?.enemies?.length, chests: g?.pickups?.filter(p => p.kind === 'chest' && !p.dead).length, drops: g?.pickups?.filter(p => !p.dead).length, skillSlots: skillSlotLimit(g), skillPriorities: cfg.skillPriorities, owned: ownedSkills(), totalSkillLevels: readTotalSkillLevel(), chestSlots: ownedChestSlots(), levelSaving: { levels: readSavingLevels(), skillEnabled: cfg.skillLevelGate, skillAt: cfg.skillSaveAtLevel, chestEnabled: cfg.chestLevelGate, chestAt: cfg.chestSaveAtTotal }, postRun: state.postRun?.stage, autoEquip: cfg.autoEquip, autoSell: cfg.autoSell, sellQualities: cfg.sellQualities, basicAttack: basicAttackId(), usedRerolls: state.used, repeatStage: cfg.expedition, repeatLap: cfg.expeditionLap, autoRuns: state.runsStarted, banish: cfg.banish, banishBasic: cfg.banishBasic, banishExcludeEnabled: cfg.banishExcludeEnabled, banishExclude: cfg.banishExclude,
         deity: { overrideEnabled: cfg.deityOverrideEnabled, overrides: cfg.deityOverrides, banishAfterPick: cfg.deityBanishAfterPick, banishTargets: cfg.deityBanishTargets, acquired: [...rememberDeity(g)] },
         stored: { mode: cfg.storedOpenMode, supported: !!nativeSaveApi(), skillSaving: nativeSaveApi()?.prefLv(), chestSaving: nativeSaveApi()?.prefCh(), counts: storedCounts(g, picker && pickerKind(picker)), batch: state.savedBatch?.mode, manualHold: state.savedHold },
+        nativeAutoPick: { atLevel: cfg.nativeAutoPickAtLevel, active: !!g?.roAuto, attempted: !!g && state.nativeAutoPickAttempt === g },
         town: { bridge:state.townBridge, sceneAge:state.townScene ? Math.round(performance.now()-state.townScene.at) : null, yaw:state.townCamera?.yaw,
           player:state.townScene?.player, npcs:state.townScene?.npcs, target:state.npcApproach?.kind, distance:state.npcApproach?.distance },
         email: { enabled: cfg.deathMailEnabled, configured: !mailSettingsError(mailSettings), queued: state.mailQueue.length, digestMinutes: cfg.deathMailDigestMinutes, digestCount: state.mailDigest?.count || 0, sending: state.mailBusy, accepted: state.mailAccepted, status: state.mailStatus },

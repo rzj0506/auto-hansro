@@ -802,6 +802,77 @@ test('new level rules are independent in the UI and survive per-job settings exp
  }finally{f.close();}
 });
 
+function nativeRandomPickFixture(f, unlocked = true) {
+  const d = f.w.document, picker = d.querySelector('#picker');
+  d.body.insertAdjacentHTML('beforeend', '<div id="hud"></div><div id="pause" class="hidden"><label id="fp-row-auto"><input type="checkbox" id="fp-check-auto"></label></div>');
+  picker.insertAdjacentHTML('beforeend', '<label id="fp-auto-l"><input type="checkbox" id="fp-auto"></label>');
+  const pauseRow = d.querySelector('#fp-row-auto'), pickerRow = d.querySelector('#fp-auto-l');
+  pauseRow.classList.toggle('hidden', !unlocked); pickerRow.classList.toggle('hidden', !unlocked);
+  const inputs = [d.querySelector('#fp-check-auto'), d.querySelector('#fp-auto')];
+  const events = [];
+  let game = f.game;
+  Object.assign(game, { state: 'playing', level: 1, roAuto: 0 });
+  function showPrompt() {
+    d.body.insertAdjacentHTML('beforeend', '<div id="fp-confirm"><div class="ro-title">我很強，自動選</div><button id="fp-yes">確定，自動選</button></div>');
+    d.querySelector('#fp-yes').onclick = () => {
+      events.push('confirm'); game.roAuto = 1; d.querySelector('#fp-confirm').remove();
+    };
+  }
+  for (const input of inputs) input.onchange = () => {
+    if (!input.checked) return;
+    events.push(input.id); showPrompt();
+  };
+  return { events, picker, pauseRow, inputs, showPrompt, get game() { return game; }, next() {
+    game = { ...game, state: 'playing', level: 1, roAuto: 0 };
+    for (const input of inputs) input.checked = false;
+    f.hooks.start[0](game);
+  } };
+}
+
+test('native random picker threshold defaults off, waits for game unlock, and applies once per run', async () => {
+  const f = await browserFixture({ chestHunt: false });
+  try {
+    const s = nativeRandomPickFixture(f, false);
+    s.game.level = 82; f.advance(500);
+    assert.deepEqual(s.events, []);
+    assert.equal(f.ui.querySelector('[data-setting="nativeAutoPickAtLevel"]').value, '0');
+    f.setting('nativeAutoPickAtLevel', '80');
+    assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).nativeAutoPickAtLevel, 80);
+    s.game.level = 79; f.advance(500);
+    s.game.level = 80; f.advance(500);
+    assert.deepEqual(s.events, []);
+    s.pauseRow.classList.remove('hidden');
+    f.advance(100); f.advance(100);
+    assert.deepEqual(s.events, ['fp-check-auto', 'confirm']);
+    assert.equal(s.game.roAuto, 1);
+    assert.match(f.ui.querySelector('#native-auto-pick-status').textContent, /本局由遊戲隨機選牌/);
+    s.next(); f.advance(500);
+    assert.equal(s.events.length, 2);
+    s.game.level = 84; f.advance(500);
+    assert.deepEqual(s.events, ['fp-check-auto', 'confirm', 'fp-check-auto', 'confirm']);
+  } finally { f.close(); }
+});
+
+test('native random picker respects an existing manual prompt and takes over an open offer', async () => {
+  const f = await browserFixture({ nativeAutoPickAtLevel: 60 });
+  try {
+    const s = nativeRandomPickFixture(f), d = f.w.document;
+    Object.assign(s.game, { state: 'levelup', level: 60 });
+    s.picker.classList.remove('hidden');
+    d.querySelector('#pk-title').textContent = 'Level Up!';
+    d.querySelector('#pk-cards').innerHTML = '<div class="pk-slot"><button class="pk-card"><span class="pk-name">火箭術</span></button></div>';
+    let helperPicks = 0;
+    d.querySelector('.pk-card').onclick = () => { helperPicks++; };
+    s.showPrompt();
+    f.advance(1500); f.advance(1500);
+    assert.deepEqual(s.events, []); assert.equal(helperPicks, 0);
+    d.querySelector('#fp-confirm').remove();
+    f.advance(100); f.advance(1200); f.advance(1200);
+    assert.deepEqual(s.events, ['fp-auto', 'confirm']);
+    assert.equal(helperPicks, 0);
+  } finally { f.close(); }
+});
+
 test('ordinary picker keeps the configured delay while fast picker waits only for the native unlock', async () => {
   const flush = () => new Promise(resolve => setImmediate(resolve));
   for (const fast of [false, true]) {

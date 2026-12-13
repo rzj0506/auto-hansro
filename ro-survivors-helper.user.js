@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ro.hans幸存者助手
 // @namespace    ro-survivors-local-helper
-// @version      1.14.9
+// @version      1.14.10
 // @description  支援 HANS 與傑瑞版，按職業設定技能與寶箱優先級、自動遠征與分等級拾取。
 // @match        https://ro.hans-webgametw.com/*
 // @match        https://ycwin168.com/*
@@ -16,7 +16,7 @@
 
 (() => {
   'use strict';
-  const VERSION = '1.14.9';
+  const VERSION = '1.14.10';
   // 原生快速翻牌使用嚴格大於 150 ms 的入場鎖。
   const FAST_PICK_DELAY = 151;
   const BASIC_ANY = '__basic__';
@@ -56,7 +56,7 @@
   };
   const DEFAULTS = {
     enabled: false, skills: true, dodge: true, bellShelter: true, chests: true, chestHunt: true, pickups: true, background: true, autoDoubleSpeed: false,
-    skillPriorities: FIXED.join('\n'), rarityFirst: true, skillReroll: true, chestReroll: true,
+    skillPriorities: FIXED.join('\n'), skillReroll: true, chestReroll: true,
     profileJob: '', jobProfiles: {}, gameUpdateAction: 'manual',
     chestFillFirst: true, chestSmartReroll: true,
     storedOpenMode: 'manual',
@@ -72,7 +72,7 @@
     exhausted: 'best', delay: 1000, safety: 65, chestRange: 2400,
     priorities: { potion: '', elixir: '', blessing: '', dish: '', deity: '' },
   };
-  const PROFILE_KEYS = ['skillPriorities', 'skills', 'rarityFirst', 'skillReroll',
+  const PROFILE_KEYS = ['skillPriorities', 'skills', 'skillReroll',
     'banish', 'banishBasic', 'banishExcludeEnabled', 'banishExclude', 'skillLevelGate', 'skillSaveAtLevel', 'chestLevelGate', 'chestSaveAtTotal',
     'chests', 'chestReroll', 'chestSmartReroll', 'chestFillFirst', 'storedOpenMode', 'priorities', 'deityOverrideEnabled', 'deityOverrides', 'deityBanishAfterPick', 'deityBanishTargets', 'rerollMode', 'maxRerolls', 'reserveCard', 'reserveDeck', 'exhausted'];
   const profileSettings = config => Object.fromEntries(PROFILE_KEYS.map(key => [key, JSON.parse(JSON.stringify(config[key]))]));
@@ -193,15 +193,14 @@
     }
     return '';
   }
-  const skillPriorityRows = value => value.split(/\r?\n/).map(entry => entry.trim()).filter(Boolean);
   const hasLegacySkillPriorities = raw => LEGACY_SKILL_FIELDS.some(key => typeof raw[key] === 'string');
   const skillSlotLimit = game => Number.isInteger(game?.maxSkills) && game.maxSkills > 0 ? game.maxSkills : 4;
   function prioritySkillId(entry, registry) {
     if (entry === BASIC_ANY || entry.endsWith('[__basic__]') || ['普攻', '普攻所有武器'].includes(norm(entry))) return BASIC_ANY;
     return skillId(entry, registry) || tokenId(entry) || entry;
   }
-  function chooseSkill(cards, owned, cfg, registry = {}, { basicId = '', slotLimit = 4 } = {}) {
-    const priorities = skillPriorityRows(cfg.skillPriorities ?? DEFAULTS.skillPriorities).map(entry => prioritySkillId(entry, registry));
+  function chooseSkill(cards, owned, cfg, registry = {}, { basicId = '', slotLimit = 4, readLevel = () => null } = {}) {
+    const priorities = splitTiers(cfg.skillPriorities ?? DEFAULTS.skillPriorities).map(tier => tier.map(entry => prioritySkillId(entry, registry)));
     const eligible = cards.filter(c => {
       if (!c.id) return false;
       if (basicId && c.id === basicId) return !c.isNew;
@@ -209,14 +208,12 @@
       return owned.length < slotLimit && c.isNew && c.id !== 'potion';
     });
     const ranked = eligible.map(c => {
-      const position = priorities.findIndex(id => id === c.id || id === BASIC_ANY && c.id === basicId);
+      const position = priorities.findIndex(tier => tier.includes(c.id) || c.id === basicId && tier.includes(BASIC_ANY));
+      const level = c.isNew ? 0 : readLevel(c.id);
       const pref = !c.isNew && FIXED.includes(c.id) ? upgradeOf(c.lines) : 0;
-      return { ...c, position: position < 0 ? priorities.length : position, pref, targetUpgrade: pref === 3 };
+      return { ...c, position: position < 0 ? priorities.length : position, level: Number.isFinite(level) && level >= 0 ? level : Infinity, pref };
     });
-    ranked.sort((a, b) => {
-      const order = cfg.rarityFirst ? [b.rarity - a.rarity, b.pref - a.pref] : [b.pref - a.pref, b.rarity - a.rarity];
-      return a.position - b.position || Number(b.targetUpgrade) - Number(a.targetUpgrade) || order.find(Boolean) || a.index - b.index;
-    });
+    ranked.sort((a, b) => a.position - b.position || b.rarity - a.rarity || a.level - b.level || b.pref - a.pref || a.index - b.index);
     return ranked[0] || null;
   }
   function banishCandidate(cards, owned, cfg, basicId = '') {
@@ -436,12 +433,13 @@ self.onmessage = event => {
     }
     return total;
   }
+  function nativeSkillLevel(game, id) {
+    if (typeof game?.skillLevel === 'function') return game.skillLevel(id);
+    return game?.weapons?.find(skill => skill.id === id)?.rank ?? game?.passiveRank?.get?.(id);
+  }
   function totalSkillLevels(game) {
     if (!game?.basicAttack || !Array.isArray(game.slots)) return null;
-    return sumSkillLevels([...game.slots, game.basicAttack], id => {
-      if (typeof game.skillLevel === 'function') return game.skillLevel(id);
-      return game.weapons?.find(skill => skill.id === id)?.rank ?? game.passiveRank?.get?.(id);
-    });
+    return sumSkillLevels([...game.slots, game.basicAttack], id => nativeSkillLevel(game, id));
   }
   function chestTotalLevels(owned) {
     if (owned === null || owned === undefined) return null;
@@ -472,7 +470,7 @@ self.onmessage = event => {
   function validateConfig(raw, includeProfiles = true) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('設定必須是 JSON 物件');
     const out = JSON.parse(JSON.stringify(DEFAULTS));
-    for (const key of ['enabled', 'skills', 'dodge', 'bellShelter', 'chests', 'chestHunt', 'pickups', 'background', 'autoDoubleSpeed', 'rarityFirst', 'skillReroll', 'chestReroll', 'chestFillFirst', 'chestSmartReroll', 'deityOverrideEnabled', 'deityBanishAfterPick', 'skillLevelGate', 'chestLevelGate', 'autoEquip', 'autoSell', 'banish', 'banishBasic', 'banishExcludeEnabled', 'repeat', 'progression', 'timedExitEnabled', 'deathMailEnabled']) if (typeof raw[key] === 'boolean') out[key] = raw[key];
+    for (const key of ['enabled', 'skills', 'dodge', 'bellShelter', 'chests', 'chestHunt', 'pickups', 'background', 'autoDoubleSpeed', 'skillReroll', 'chestReroll', 'chestFillFirst', 'chestSmartReroll', 'deityOverrideEnabled', 'deityBanishAfterPick', 'skillLevelGate', 'chestLevelGate', 'autoEquip', 'autoSell', 'banish', 'banishBasic', 'banishExcludeEnabled', 'repeat', 'progression', 'timedExitEnabled', 'deathMailEnabled']) if (typeof raw[key] === 'boolean') out[key] = raw[key];
     for (const key of ['deityOverrides', 'deityBanishTargets']) if (typeof raw[key] === 'string') out[key] = raw[key].slice(0, 5000);
     if (Number.isInteger(Number(raw.expeditionLap)) && Number(raw.expeditionLap) >= 1 && Number(raw.expeditionLap) <= 99) out.expeditionLap = Number(raw.expeditionLap);
     for (const key of ['skillSaveAtLevel','chestSaveAtTotal']) if (Number.isFinite(Number(raw[key]))) out[key] = clamp(Math.round(Number(raw[key])), 1, 99999);
@@ -548,7 +546,7 @@ self.onmessage = event => {
       : { type: 'wait', reason: `本周目所選地圖及後續地圖已通關，等待第 ${nextLap} 周目解鎖` };
   }
   function gearOnlyBlocked(failedRequirements) {
-    return failedRequirements.length > 0 && failedRequirements.every(t => /gear\s*score|裝備(?:分數|評分)|装备(?:分数|评分)/i.test(t));
+    return failedRequirements.length > 0 && failedRequirements.every(t => /gear[\s-]*score|[戰战]力|裝備(?:分數|評分)|装备(?:分数|评分)|\bgs\b(?=\s*[:：]?\s*\d|\s*(?:不足|門檻|门槛|required))/i.test(t));
   }
   const timedExitDue = (game, config) => !!(config.timedExitEnabled && !config.progression && game && !game.coop && !game.endless && !game.story && !game.isStory && !game.replayMoves
     && game.stageId === config.expedition && Number(game.difficulty?.lap || 1) === config.expeditionLap
@@ -1283,17 +1281,27 @@ self.onmessage = event => {
     } catch { /* 適配器不可用時沿用已知欄位與物品表，不試抽、不消耗亂數 */ }
     return context;
   }
+  function hudSkillLevel(id) {
+    const slots = document.querySelectorAll('#skillbar .skill-slot[data-skill],#lu-sockets .skill-slot[data-skill]');
+    for (const slot of slots) {
+      if (slot.dataset.skill !== id) continue;
+      const value = text(slot, '.lvl').match(/\d+/)?.[0];
+      if (value !== undefined) return Number(value);
+    }
+    return null;
+  }
+  function readSkillLevel(id) {
+    try {
+      const level = nativeSkillLevel(state.game, id);
+      if (Number.isFinite(level) && level >= 0) return level;
+    } catch { /* 原生資料不可用時讀取技能欄。 */ }
+    return hudSkillLevel(id);
+  }
   function readTotalSkillLevel() {
     const total = totalSkillLevels(state.game);
     if (total !== null) return total;
     const basic = basicAttackId();
-    if (!basic) return null;
-    const slots = [...document.querySelectorAll('#skillbar .skill-slot[data-skill],#lu-sockets .skill-slot[data-skill]')];
-    return sumSkillLevels([...ownedSkills(), basic], id => {
-      const label = slots.find(el => el.dataset.skill === id)?.querySelector('.lvl')?.textContent;
-      const value = label?.match(/\d+/)?.[0];
-      return value === undefined ? null : Number(value);
-    });
+    return basic ? sumSkillLevels([...ownedSkills(), basic], hudSkillLevel) : null;
   }
   function readSavingLevels() {
     return { role: Number.isInteger(state.game?.level) && state.game.level >= 1 ? state.game.level : null, chest: chestTotalLevels(ownedChestSlots()) };
@@ -1371,7 +1379,7 @@ self.onmessage = event => {
         state.pending = { type: 'banish', at: now };
         banished.banish.click(); rememberOfferRedraw(kind); log(`放逐${banished.id === basic ? '普攻' : '已擁有技能'}：${banished.name}；本局不再出現其升級`); return;
       }
-      const selected = chooseSkill(cards, owned, cfg, state.registry, { basicId: basic, slotLimit: skillSlotLimit(state.game) });
+      const selected = chooseSkill(cards, owned, cfg, state.registry, { basicId: basic, slotLimit: skillSlotLimit(state.game), readLevel: readSkillLevel });
       if (selected) return pick(selected, now, '', fast);
       const deck = deckButton(picker);
       const left = state.game?.perksLeft?.reroll ?? Number(text(deck, 'small') || 0);
@@ -1636,6 +1644,14 @@ self.onmessage = event => {
     ui.querySelector('[data-setting="expedition"]').value = id;
     ui.querySelector('[data-setting="expeditionLap"]').value = String(lap);
   }
+  function resumeFarm(source, target, lap, name) {
+    state.farmPlan = { ...source, target, targetLap: lap, targetName: name };
+    state.expeditionProbe = null;
+    setExpeditionTarget(source.stage, source.lap);
+    state.flow = null; state.launchStage = ''; state.launchLap = 0; state.launchPending = false;
+    state.progressionStatus = `${name}裝備分數不足，回刷第 ${source.lap} 周目 ${source.name}；每局結算後重新檢查`;
+    log(state.progressionStatus);
+  }
   function repeatStep(now) {
     if (!cfg.repeat) return false;
     if (cfg.repeatLimit > 0 && state.runsStarted >= cfg.repeatLimit) {
@@ -1643,6 +1659,16 @@ self.onmessage = event => {
       return false;
     }
     if (state.flow && now - state.flow.at < 700) return true;
+    const gate = $('#ro-gsgate');
+    if (visible(gate)) {
+      const probe = state.expeditionProbe, button = gate.querySelector('button');
+      if (cfg.progression && !state.farmPlan && probe?.source && probe.stage === state.launchStage && probe.lap === state.launchLap
+        && /^(?:戰力不足|战力不足|Not enough Power)$/i.test(text(gate, 'b')) && visible(button) && !button.disabled) {
+        resumeFarm(probe.source, probe.stage, probe.lap, probe.name);
+        button.click();
+      }
+      return true;
+    }
     if (visible($('#gameover'))) {
       stopMove(); state.gameoverAt ??= now;
       if (now - state.gameoverAt >= cfg.repeatDelay) {
@@ -1692,9 +1718,9 @@ self.onmessage = event => {
         if (decision.type === 'wait' || decision.type === 'complete') { state.progressionStatus = decision.reason; log(decision.reason); return true; }
         stage = decision.stage;
         if (decision.type === 'lap' || stage.id !== cfg.expedition) {
-          const previous = state.game?.difficulty?.lap === currentLap ? state.game.stageId : cfg.expedition;
+          const previous = Number(state.game?.difficulty?.lap || 1) === currentLap ? state.game?.stageId || cfg.expedition : cfg.expedition;
           const source = chooseFarmStage(state.stages, decision.type === 'lap' ? null : stage.id, previous);
-          state.expeditionProbe = { stage: stage.id, lap: decision.lap || currentLap, source: source ? { stage: source.id, lap: currentLap, name: source.name } : null };
+          state.expeditionProbe = { stage: stage.id, name: stage.name, lap: decision.lap || currentLap, source: source ? { stage: source.id, lap: currentLap, name: source.name } : null };
           if (decision.type === 'lap') return flowClick(tabs.find(t => t.lap === decision.lap).tab, `lap:${decision.lap}`, now);
         }
       }
@@ -1709,22 +1735,21 @@ self.onmessage = event => {
       const go = $('#stg-go');
       if (stage.locked || !visible(go) || go.disabled) {
         const failed = [...document.querySelectorAll('#stg-detail .stg-req.no')].map(el => el.textContent.trim());
-        if (cfg.progression && !farming && gearOnlyBlocked(failed)) {
-          const probe = state.expeditionProbe, previous = state.game?.difficulty?.lap === currentLap ? state.game.stageId : probe?.source?.stage || cfg.expedition;
-          const local = chooseFarmStage(state.stages, stage.id, previous);
-          const source = local ? { stage: local.id, lap: currentLap, name: local.name } : probe?.source && probe.source.lap !== currentLap ? probe.source : null;
+        const gearBlocked = gearOnlyBlocked(failed);
+        if (cfg.progression && !farming && gearBlocked) {
+          const probe = state.expeditionProbe;
+          const local = probe ? null : chooseFarmStage(state.stages, stage.id, state.game?.stageId || cfg.expedition);
+          const source = probe?.source || (local && { stage: local.id, lap: currentLap, name: local.name });
           if (source && (source.lap === currentLap || tabs.some(t => t.lap === source.lap && !t.locked))) {
-            state.farmPlan = { ...source, target: stage.id, targetLap: currentLap, targetName: stage.name };
-            state.expeditionProbe = null; setExpeditionTarget(source.stage, source.lap); state.flow = null;
-            state.progressionStatus = `${stage.name}裝備分數不足，回刷第 ${source.lap} 周目 ${source.name}；每局結算後重新檢查`;
-            log(state.progressionStatus); return true;
+            resumeFarm(source, stage.id, currentLap, stage.name); return true;
           }
         }
         state.progressionStatus = `等待出發條件：${stage.name}`;
-        log(`無法出發：${stage.name}；${failed.join('；') || '請檢查裝備評分、職業或劇情要求'}${cfg.progression && gearOnlyBlocked(failed) ? '；沒有可確認已通關且可出發的回刷副本' : ''}`);
+        log(`無法出發：${stage.name}；${failed.join('；') || '請檢查裝備評分、職業或劇情要求'}${cfg.progression && gearBlocked ? '；沒有可確認已通關且可出發的回刷副本' : ''}`);
         return true;
       }
-      setExpeditionTarget(stage.id, currentLap); state.expeditionProbe = null;
+      // 保留上一張地圖，直到新局真的啟動；伺服器仍可能在出發後拒絕戰力門檻。
+      setExpeditionTarget(stage.id, currentLap);
       state.launchStage = cfg.expedition; state.launchLap = cfg.expeditionLap;
       if (cfg.progression) state.progressionStatus = farming ? `裝備分數不足，回刷第 ${currentLap} 周目 ${stage.name}；結算後再檢查${state.farmPlan.targetName}`
         : `正在開荒：第 ${cfg.expeditionLap} 周目 · ${stage.name}；未通關則重試本圖`;
@@ -2063,12 +2088,19 @@ self.onmessage = event => {
   }
   function renderSkillPriorities() {
     const editor = ui.querySelector('[data-setting="skillPriorities"]');
-    if (editor === ui.activeElement) return;
-    editor.value = skillPriorityRows(cfg.skillPriorities).map(entry => {
+    if (editor !== ui.activeElement) editor.value = splitTiers(cfg.skillPriorities).map(tier => tier.map(entry => {
       const id = prioritySkillId(entry, state.registry);
       const name = SKILL_NAMES[id] || state.registry[id]?.name;
       return id === BASIC_ANY ? '普攻（所有武器）' : name ? `${name} [${id}]` : entry;
-    }).join('\n');
+    }).join(' | ')).join('\n');
+    syncSkillPriorityTiers(editor.value);
+  }
+  function syncSkillPriorityTiers(value) {
+    const select = ui.querySelector('#skill-priority-tier'), chosen = select.value;
+    const tiers = splitTiers(value);
+    select.innerHTML = '<option value="new">新增優先級</option>' + tiers.map((_, index) =>
+      `<option value="${index}">加入第 ${index + 1} 級（並列）</option>`).join('');
+    select.value = tiers[chosen] ? chosen : 'new';
   }
   function populate() {
     renderProfiles();
@@ -2158,12 +2190,11 @@ self.onmessage = event => {
       <label>基礎職業<select id="job-profile"></select></label>
       <button id="copy-shared-profile">把舊版共用備份複製到此職業</button>
       <small>同一基礎職業的一轉、二轉與三轉共用技能與寶箱配置。手動切換編輯時暫停助手，啟動後自動載入目前角色的基礎職業。</small>
-      <label>技能優先級（由上到下，每行一個）<textarea data-setting="skillPriorities" spellcheck="false" maxlength="${SKILL_PRIORITY_LIMIT}" placeholder="技能名稱或 ID"></textarea></label>
+      <label>技能優先級（每行一級，同級用 | 分隔）<textarea data-setting="skillPriorities" spellcheck="false" maxlength="${SKILL_PRIORITY_LIMIT}" placeholder="技能名稱或 ID"></textarea></label>
       <div class="row"><input id="skill-priority-add" list="skills-list" aria-label="搜尋技能" placeholder="搜尋技能或輸入 ID"><button id="skill-priority-add-button" type="button">加入清單</button></div>
+      <label>加入位置<select id="skill-priority-tier"><option value="new">新增優先級</option></select></label>
       <datalist id="skills-list"><option value="普攻（所有武器）"></option></datalist>
-      <small>優先級用於新技能與升級牌；沒有名單內的牌時，會從其他可選牌挑選。技能欄位由遊戲決定。</small>
-      <label><input data-setting="rarityFirst" type="checkbox"> 同順位先比稀有度，再比急速／傷害</label>
-      <small>同順位的火箭術／冰箭術／雷擊術升級牌，增加目標數優先。</small>
+      <small>由上到下選牌。同級先選稀有度較高的牌，再優先升級目前等級較低的技能。</small>
       </details>
       <details><summary>遠征死亡郵件提醒（EmailJS）</summary>
       <label><input data-setting="deathMailEnabled" type="checkbox"> 啟用單人遠征死亡郵件（可獨立運行）</label>
@@ -2304,9 +2335,12 @@ self.onmessage = event => {
     ui.querySelector('#skill-priority-add-button').onclick = () => {
       const input = ui.querySelector('#skill-priority-add'), entry = input.value.trim();
       if (!entry) return;
-      const id = prioritySkillId(entry, state.registry), rows = skillPriorityRows(cfg.skillPriorities);
-      if (rows.some(row => prioritySkillId(row, state.registry) === id)) return;
-      const updated = [...rows, entry].join('\n');
+      const id = prioritySkillId(entry, state.registry), tiers = splitTiers(cfg.skillPriorities);
+      if (tiers.some(tier => tier.some(token => prioritySkillId(token, state.registry) === id))) return;
+      const chosen = ui.querySelector('#skill-priority-tier').value;
+      const tier = tiers[chosen] || (tiers[tiers.length] = []);
+      tier.push(entry);
+      const updated = tiers.map(group => group.join(' | ')).join('\n');
       if (updated.length > SKILL_PRIORITY_LIMIT) { log('技能優先級清單已達長度上限'); return; }
       cfg.skillPriorities = updated; input.value = ''; renderSkillPriorities(); save();
     };
@@ -2326,6 +2360,7 @@ self.onmessage = event => {
     ui.addEventListener('input', e => {
       const el = e.target;
       if (el.dataset.priority) { cfg.priorities[el.dataset.priority] = el.value.slice(0, 5000); syncPriorityTiers(el.dataset.priority); save(); }
+      if (el.dataset.setting === 'skillPriorities') syncSkillPriorityTiers(el.value);
       if (el.id === 'banish-filter') renderExclusions();
     });
     ui.addEventListener('change', e => {

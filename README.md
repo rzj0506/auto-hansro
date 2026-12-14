@@ -1,6 +1,6 @@
 # ro.hans幸存者助手
 
-基于用户提供的 **v1.3.0** 开发，当前版本 **v1.14.11**，适用于 <https://ro.hans-webgametw.com/> 和 <https://ycwin168.com/>。
+基于用户提供的 **v1.3.0** 开发，当前版本 **v1.14.12**，适用于 <https://ro.hans-webgametw.com/> 和 <https://ycwin168.com/>。
 
 [安装／更新脚本](https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.user.js) · [更新元数据](https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.meta.js)
 
@@ -13,6 +13,10 @@
 ## 快速选卡
 
 在游戏选牌窗口开启「翻牌特效關閉」。助手识别到快速翻牌后，选牌从游戏约 150 毫秒的原生锁结束时开始，重抽和放逐可在按钮就绪后直接进行。出现换牌确认时，助手在原生确认按钮可用时处理。普通翻牌继续使用面板中的「一般翻牌選卡等待」。
+
+## 自动返回游戏
+
+在「走位、拾取與運行設定」勾选「自動返回遊戲並選擇大廳」。返回首页且账号仍在线时，助手会点「進入遊戲」，沿用游戏已选中的角色点「開始遊戲」，并在大廳列表中选择第一个可用的在线频道。默认关闭，开启后助手暂停时也适用。
 
 ## 游戏新版本提示
 

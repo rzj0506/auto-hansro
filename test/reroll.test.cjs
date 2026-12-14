@@ -621,6 +621,104 @@ test('auto reload clicks the native primary button and suppresses an immediate r
   } finally { reloaded.close(); }
 });
 
+test('automatic game entry follows the signed-in, selected character and online lobby flow while paused', async () => {
+  const f = await browserFixture();
+  try {
+    const doc = f.w.document, clicked = [];
+    doc.body.insertAdjacentHTML('beforeend', `
+      <div id="splash"><div data-sp-pane="guest">
+        <button id="sp-play" class="ready">進入遊戲！</button><button id="sp-leave">離開</button>
+      </div></div>
+      <div id="charselect" class="overlay menu hidden">
+        <div id="slots"><div class="slot"></div><div class="slot selected"></div><div class="slot empty"></div></div>
+        <button id="pb-register" class="hidden">建立帳號</button><button id="btn-play">開始遊戲</button>
+      </div>
+      <div id="lobby-ui" class="hidden"><small id="lobby-online"></small></div>
+      <div id="npc-dialog" class="overlay hidden">
+        <div id="npc-name">選擇大廳</div>
+        <div id="npc-text"><div class="lb-pick">
+          <button class="ch-row lb full" data-lb="1" disabled><b>阿斯嘉特</b></button>
+          <button class="ch-row lb" data-lb="2" disabled><b>斐揚</b></button>
+          <button class="ch-row lb me" data-lb="4" disabled><b>華納海姆</b></button>
+        </div></div><div id="npc-options"><button>離線玩</button></div>
+      </div>`);
+    const splash = doc.querySelector('#splash'), characters = doc.querySelector('#charselect');
+    const lobby = doc.querySelector('#lobby-ui'), dialog = doc.querySelector('#npc-dialog');
+    const enter = doc.querySelector('#sp-play'), start = doc.querySelector('#btn-play');
+    enter.onclick = () => { clicked.push('enter'); splash.classList.add('menu'); characters.classList.remove('hidden'); };
+    start.onclick = () => { clicked.push('start'); characters.classList.add('hidden'); splash.classList.add('hidden'); lobby.classList.remove('hidden'); dialog.classList.remove('hidden'); };
+    doc.querySelector('#npc-options button').onclick = () => clicked.push('offline');
+    for (const row of dialog.querySelectorAll('button[data-lb]')) {
+      row.onclick = () => { clicked.push(row.dataset.lb); dialog.classList.add('hidden'); };
+    }
+
+    f.ui.querySelector('#toggle').click();
+    f.advance(100);
+    assert.deepEqual(clicked, []);
+    f.setting('autoReturnToGame', true);
+    f.advance(100); f.advance(100); f.advance(100);
+    assert.deepEqual(clicked, ['enter', 'start']);
+    doc.querySelector('button[data-lb="2"]').disabled = false;
+    doc.querySelector('button[data-lb="4"]').disabled = false;
+    f.advance(100);
+    assert.deepEqual(clicked, ['enter', 'start', '2']);
+    doc.querySelector('#lobby-online').classList.add('online');
+    dialog.classList.remove('hidden');
+    f.advance(6000);
+    assert.deepEqual(clicked, ['enter', 'start', '2']);
+    assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).autoReturnToGame, true);
+    assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).enabled, false);
+  } finally { f.close(); }
+});
+
+test('automatic game entry waits for login, native readiness and a selected character', async () => {
+  const f = await browserFixture({ autoReturnToGame: true });
+  try {
+    const doc = f.w.document, clicked = [];
+    doc.body.insertAdjacentHTML('beforeend', `
+      <div id="splash"><button id="sp-play">進入遊戲！</button><button id="sp-leave" class="hidden">離開</button></div>
+      <div id="loading" class="overlay">載入中</div>
+      <div id="charselect" class="overlay hidden">
+        <div id="slots"><div class="slot selected empty"></div><div class="slot"></div></div>
+        <button id="pb-register" class="hidden">建立帳號</button><button id="btn-play">開始遊戲</button>
+      </div>`);
+    const enter = doc.querySelector('#sp-play'), start = doc.querySelector('#btn-play');
+    const signOut = doc.querySelector('#sp-leave'), loading = doc.querySelector('#loading');
+    enter.onclick = () => clicked.push('enter');
+    start.onclick = () => clicked.push('start');
+    enter.classList.add('ready');
+    loading.classList.add('hidden');
+    f.advance(100);
+    assert.deepEqual(clicked, []);
+    signOut.classList.remove('hidden');
+    enter.classList.remove('ready');
+    f.advance(100);
+    assert.deepEqual(clicked, []);
+    enter.classList.add('ready');
+    loading.classList.remove('hidden');
+    f.advance(100);
+    assert.deepEqual(clicked, []);
+    loading.classList.add('hidden');
+    f.advance(100); f.advance(100);
+    assert.deepEqual(clicked, ['enter']);
+    f.advance(5000);
+    assert.deepEqual(clicked, ['enter', 'enter']);
+
+    doc.querySelector('#splash').classList.add('menu');
+    doc.querySelector('#charselect').classList.remove('hidden');
+    f.advance(100);
+    assert.deepEqual(clicked, ['enter', 'enter']);
+    doc.querySelector('#slots .selected').classList.remove('selected');
+    doc.querySelector('#slots .slot:not(.empty)').classList.add('selected');
+    start.disabled = true;
+    f.advance(100);
+    assert.deepEqual(clicked, ['enter', 'enter']);
+    start.disabled = false;
+    f.advance(100);
+    assert.deepEqual(clicked, ['enter', 'enter', 'start']);
+  } finally { f.close(); }
+});
+
 function equipmentUi(f, inventory, equipped) {
   townMarkup(f); const w = f.w, d = w.document, events = [];
   const character = { id: 'test', inventory, equipped };

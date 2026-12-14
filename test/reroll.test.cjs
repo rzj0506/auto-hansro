@@ -354,6 +354,54 @@ test('second-chapter expeditions switch chapter before lap and follow native pro
   } finally { f.close(); }
 });
 
+test('expedition progression repeats the last map at the final lap after victory and honors the run limit', async () => {
+  const f = await browserFixture({ repeat: true, progression: true, expeditionLap: 6, expedition: 'louyang', repeatLimit: 3, repeatDelay: 1000 });
+  try {
+    townMarkup(f);
+    const d = f.w.document, stages = d.querySelector('#stages'), dialog = d.querySelector('#npc-dialog');
+    const gameover = d.querySelector('#gameover'), launches = [];
+    let cleared = false, lap = 1, selected = 0, current;
+    const mapIndex = C.STAGES.findIndex(([id]) => id === 'louyang');
+    function render() {
+      d.querySelector('#lap-tabs').innerHTML = C.LAP_LABELS.map((name, i) =>
+        `<button data-laptab="${i + 1}" class="${lap === i + 1 ? 'primary' : ''}">${name}</button>`).join('');
+      for (const tab of d.querySelectorAll('[data-laptab]')) tab.onclick = () => { lap = +tab.dataset.laptab; render(); };
+      d.querySelector('#stg-list').innerHTML = [0, mapIndex].map(i =>
+        `<button class="stg-card ${i === 0 || cleared ? 'cleared' : 'open'}${i === selected ? ' sel' : ''}" data-i="${i}"><span class="stg-card-info"><b>${C.STAGES[i][1]}</b></span></button>`).join('');
+      for (const card of d.querySelectorAll('.stg-card')) card.onclick = () => { selected = +card.dataset.i; render(); };
+    }
+    d.querySelector('#stg-go').onclick = () => {
+      stages.classList.add('hidden');
+      dialog.classList.remove('hidden');
+      d.querySelector('#npc-name').textContent = '高難度提醒';
+      d.querySelector('#npc-options').innerHTML = '<button>取消</button><button class="primary">入場</button>';
+      d.querySelector('#npc-options .primary').onclick = () => {
+        launches.push([lap, C.STAGES[selected][0]]);
+        dialog.classList.add('hidden');
+        current = { ...f.game, stageId: C.STAGES[selected][0], difficulty: { lap }, state: 'playing' };
+        f.hooks.start[0](current);
+      };
+    };
+    d.querySelector('#btn-restart').onclick = () => {
+      gameover.classList.add('hidden'); stages.classList.remove('hidden');
+      lap = 1; selected = 0; render();
+    };
+    render(); stages.classList.remove('hidden');
+    const step = () => { for (let i = 0; i < 9; i++) f.advance(1100); };
+    step();
+    assert.deepEqual(launches, [[6, 'louyang']]);
+    for (let run = 2; run <= 3; run++) {
+      cleared = true; current.state = 'over'; gameover.classList.remove('hidden'); step();
+      assert.equal(launches.length, run, f.ui.querySelector('#status').textContent);
+      assert.deepEqual(launches.at(-1), [6, 'louyang']);
+      assert.match(f.ui.querySelector('#repeat-status').textContent, /重刷最後一關/);
+    }
+    current.state = 'over'; gameover.classList.remove('hidden'); step();
+    assert.equal(launches.length, 3);
+    assert.match(f.ui.querySelector('#status').textContent, /已達 3 次上限/);
+  } finally { f.close(); }
+});
+
 test('skills panel saves the ordered list and can append a searchable skill', async () => {
   const f = await browserFixture({});
   try {
@@ -619,6 +667,51 @@ test('auto reload clicks the native primary button and suppresses an immediate r
     assert.deepEqual(popup.clicks, []);
     assert.match(reloaded.ui.querySelector('#status').textContent, /請手動選擇/);
   } finally { reloaded.close(); }
+});
+
+test('unfinished run prompt resumes only when configured, including while the helper is paused', async () => {
+  const f = await browserFixture();
+  try {
+    townMarkup(f);
+    const doc = f.w.document, dialog = doc.querySelector('#npc-dialog'), clicks = [];
+    const show = (title, message, discard, resume) => {
+      doc.querySelector('#npc-name').textContent = title;
+      doc.querySelector('#npc-text').innerHTML = message;
+      doc.querySelector('#npc-options').innerHTML = `<span class="spacer"></span><button>${discard}</button><button class="primary">${resume}</button>`;
+      const buttons = dialog.querySelectorAll('button');
+      buttons[0].onclick = () => clicks.push('discard');
+      buttons[1].onclick = () => clicks.push(resume);
+      dialog.classList.remove('hidden');
+      return buttons[1];
+    };
+    const languages = [
+      ['尚未結束的一局', '你在<b>元宵燈會</b>的第 <b>4:11</b> 分鐘（Lv 87）離開了一局。要從那裡繼續嗎？', '捨棄', '繼續'],
+      ['Unfinished run', 'You left a run in <b>Prontera</b> at minute <b>4:11</b> (Lv 87). Do you want to continue from there?', 'Discard', 'Resume'],
+      ['Partida a medias', 'Dejaste una partida en <b>Prontera</b> en el minuto <b>4:11</b> (Nv 87). ¿Quieres seguir desde ahí?', 'Descartar', 'Continuar'],
+      ['Partida inacabada', 'Você deixou uma partida em <b>Prontera</b> no minuto <b>4:11</b> (Nv 87). Quer continuar de onde parou?', 'Descartar', 'Continuar'],
+    ];
+    show(...languages[0]); f.advance(1100);
+    assert.deepEqual(clicks, []);
+    f.ui.querySelector('#toggle').click();
+    f.setting('autoResumeRun', true);
+    doc.querySelector('#npc-text').textContent = '其他提示。要從那裡繼續嗎？';
+    f.advance(1100);
+    assert.deepEqual(clicks, []);
+    doc.body.insertAdjacentHTML('beforeend', '<div id="loading" class="overlay hidden">載入中</div>');
+    for (const words of languages) {
+      const button = show(...words);
+      const loading = doc.querySelector('#loading');
+      loading.classList.remove('hidden'); f.advance(1100);
+      assert.equal(clicks.length, languages.indexOf(words));
+      loading.classList.add('hidden');
+      button.disabled = true; f.advance(1100);
+      assert.equal(clicks.length, languages.indexOf(words));
+      button.disabled = false; f.advance(1100); f.advance(1100);
+    }
+    assert.deepEqual(clicks, languages.map(words => words[3]));
+    assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).autoResumeRun, true);
+    assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).autoReturnToGame, false);
+  } finally { f.close(); }
 });
 
 test('automatic game entry follows the signed-in, selected character and online lobby flow while paused', async () => {

@@ -52,11 +52,16 @@ test('completing the selected tail switches to the first map of the next unlocke
   assert.equal(result.type, 'lap'); assert.equal(result.lap, 5); assert.equal(result.stage.id, 'prontera');
 });
 
-test('absent or disabled next lap waits, sixth lap finishes, and future native seventh lap can continue', () => {
+test('absent or disabled next lap waits, the last lap repeats its final map, and a future native seventh lap can continue', () => {
   const list = stages(['louyang']);
   assert.equal(C.nextExpedition(list, config({ expedition: 'louyang' }), laps.slice(0, 4)).type, 'wait');
   assert.equal(C.nextExpedition(list, config({ expedition: 'louyang' }), laps.map(l => ({ ...l, locked: l.lap === 5 }))).type, 'wait');
-  assert.equal(C.nextExpedition(list, config({ expedition: 'louyang', expeditionLap: 6 }), laps).type, 'complete');
+  const final = C.nextExpedition(stages(['maze', 'xmas', 'louyang']), config({ expedition: 'maze', expeditionLap: 6 }), laps);
+  assert.equal(final.type, 'repeat-final');
+  assert.equal(final.stage.id, 'louyang');
+  const uncleared = C.nextExpedition(stages(['xmas']), config({ expedition: 'xmas', expeditionLap: 6 }), laps);
+  assert.equal(uncleared.type, 'stage');
+  assert.equal(uncleared.stage.id, 'louyang');
   assert.equal(C.nextExpedition(list, config({ expedition: 'louyang', expeditionLap: 6 }), [...laps, { lap: 7 }]).lap, 7);
 });
 

@@ -354,54 +354,6 @@ test('second-chapter expeditions switch chapter before lap and follow native pro
   } finally { f.close(); }
 });
 
-test('expedition progression repeats the last map at the final lap after victory and honors the run limit', async () => {
-  const f = await browserFixture({ repeat: true, progression: true, expeditionLap: 6, expedition: 'louyang', repeatLimit: 3, repeatDelay: 1000 });
-  try {
-    townMarkup(f);
-    const d = f.w.document, stages = d.querySelector('#stages'), dialog = d.querySelector('#npc-dialog');
-    const gameover = d.querySelector('#gameover'), launches = [];
-    let cleared = false, lap = 1, selected = 0, current;
-    const mapIndex = C.STAGES.findIndex(([id]) => id === 'louyang');
-    function render() {
-      d.querySelector('#lap-tabs').innerHTML = C.LAP_LABELS.map((name, i) =>
-        `<button data-laptab="${i + 1}" class="${lap === i + 1 ? 'primary' : ''}">${name}</button>`).join('');
-      for (const tab of d.querySelectorAll('[data-laptab]')) tab.onclick = () => { lap = +tab.dataset.laptab; render(); };
-      d.querySelector('#stg-list').innerHTML = [0, mapIndex].map(i =>
-        `<button class="stg-card ${i === 0 || cleared ? 'cleared' : 'open'}${i === selected ? ' sel' : ''}" data-i="${i}"><span class="stg-card-info"><b>${C.STAGES[i][1]}</b></span></button>`).join('');
-      for (const card of d.querySelectorAll('.stg-card')) card.onclick = () => { selected = +card.dataset.i; render(); };
-    }
-    d.querySelector('#stg-go').onclick = () => {
-      stages.classList.add('hidden');
-      dialog.classList.remove('hidden');
-      d.querySelector('#npc-name').textContent = '高難度提醒';
-      d.querySelector('#npc-options').innerHTML = '<button>取消</button><button class="primary">入場</button>';
-      d.querySelector('#npc-options .primary').onclick = () => {
-        launches.push([lap, C.STAGES[selected][0]]);
-        dialog.classList.add('hidden');
-        current = { ...f.game, stageId: C.STAGES[selected][0], difficulty: { lap }, state: 'playing' };
-        f.hooks.start[0](current);
-      };
-    };
-    d.querySelector('#btn-restart').onclick = () => {
-      gameover.classList.add('hidden'); stages.classList.remove('hidden');
-      lap = 1; selected = 0; render();
-    };
-    render(); stages.classList.remove('hidden');
-    const step = () => { for (let i = 0; i < 9; i++) f.advance(1100); };
-    step();
-    assert.deepEqual(launches, [[6, 'louyang']]);
-    for (let run = 2; run <= 3; run++) {
-      cleared = true; current.state = 'over'; gameover.classList.remove('hidden'); step();
-      assert.equal(launches.length, run, f.ui.querySelector('#status').textContent);
-      assert.deepEqual(launches.at(-1), [6, 'louyang']);
-      assert.match(f.ui.querySelector('#repeat-status').textContent, /重刷最後一關/);
-    }
-    current.state = 'over'; gameover.classList.remove('hidden'); step();
-    assert.equal(launches.length, 3);
-    assert.match(f.ui.querySelector('#status').textContent, /已達 3 次上限/);
-  } finally { f.close(); }
-});
-
 test('skills panel saves the ordered list and can append a searchable skill', async () => {
   const f = await browserFixture({});
   try {
@@ -1459,13 +1411,20 @@ test('native special-stage sequence finishes both new maps before entering fifth
   } finally { f.close(); }
 });
 
-test('sixth lap completion does not relaunch the last map or select nonexistent seventh lap', async () => {
-  const f = await browserFixture({ repeat: true, progression: true, expeditionLap: 6, expedition: 'louyang' });
+test('sixth lap completion repeats the last native map and honors the run limit', async () => {
+  const f = await browserFixture({ repeat: true, progression: true, expeditionLap: 6, expedition: 'louyang', repeatLimit: 3 });
   try {
-    const s = expeditionScenario(f); s.until(() => s.launches.length === 1); s.finish(true);
-    for (let i = 0; i < 30; i++) f.advance(900);
-    assert.equal(s.launches.length, 1); assert.equal(f.ui.querySelector('[data-setting="expeditionLap"]').value, '6');
-    assert.match(f.ui.querySelector('#repeat-status').textContent, /目前最後周目/);
+    const s = expeditionScenario(f); s.until(() => s.launches.length === 1);
+    for (let run = 2; run <= 3; run++) {
+      s.finish(true); s.until(() => s.launches.length === run);
+      assert.match(f.ui.querySelector('#repeat-status').textContent, /重刷最後一關/);
+    }
+    assert.deepEqual(s.launches, Array.from({ length: 3 }, () => ({ stage: 'louyang', lap: 6 })));
+    assert.equal(f.ui.querySelector('[data-setting="expeditionLap"]').value, '6');
+    s.finish(true);
+    for (let i = 0; i < 10; i++) f.advance(900);
+    assert.equal(s.launches.length, 3);
+    assert.match(f.ui.querySelector('#status').textContent, /已達 3 次上限/);
   } finally { f.close(); }
 });
 

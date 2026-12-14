@@ -1,8 +1,8 @@
 {
-  "version": "1.14.13",
+  "version": "1.14.14",
   "repository": "rzj0506/auto-hansro",
   "branch": "userscript-release",
   "downloadURL": "https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.user.js",
   "updateURL": "https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.meta.js",
-  "sha256": "cfb8f8caed813191d386e0dd5545995d32ca1af59bab140b74ccc8bd9c9a63b3"
+  "sha256": "15c656ca09328d58c773e772ce9db32049a4aba48869378de6b73fa512407c43"
 }

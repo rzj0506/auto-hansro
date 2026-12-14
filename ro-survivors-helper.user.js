@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ro.hans幸存者助手
 // @namespace    ro-survivors-local-helper
-// @version      1.14.13
+// @version      1.14.14
 // @description  支援 HANS 與傑瑞版，按職業設定技能與寶箱優先級、自動遠征與分等級拾取。
 // @match        https://ro.hans-webgametw.com/*
 // @match        https://ycwin168.com/*
@@ -16,7 +16,7 @@
 
 (() => {
   'use strict';
-  const VERSION = '1.14.13';
+  const VERSION = '1.14.14';
   // 原生快速翻牌使用嚴格大於 150 ms 的入場鎖。
   const FAST_PICK_DELAY = 151;
   const BASIC_ANY = '__basic__';
@@ -57,7 +57,7 @@
   const DEFAULTS = {
     enabled: false, skills: true, dodge: true, bellShelter: true, chests: true, chestHunt: true, pickups: true, background: true, autoDoubleSpeed: false,
     skillPriorities: FIXED.join('\n'), skillReroll: true, chestReroll: true,
-    profileJob: '', jobProfiles: {}, gameUpdateAction: 'manual', autoReturnToGame: false,
+    profileJob: '', jobProfiles: {}, gameUpdateAction: 'manual', autoReturnToGame: false, autoResumeRun: false,
     chestFillFirst: true, chestSmartReroll: true,
     storedOpenMode: 'manual', nativeAutoPickAtLevel: 0,
     deityOverrideEnabled: false, deityOverrides: '', deityBanishAfterPick: false, deityBanishTargets: '',
@@ -470,7 +470,7 @@ self.onmessage = event => {
   function validateConfig(raw, includeProfiles = true) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('設定必須是 JSON 物件');
     const out = JSON.parse(JSON.stringify(DEFAULTS));
-    for (const key of ['enabled', 'skills', 'dodge', 'bellShelter', 'chests', 'chestHunt', 'pickups', 'background', 'autoDoubleSpeed', 'autoReturnToGame', 'skillReroll', 'chestReroll', 'chestFillFirst', 'chestSmartReroll', 'deityOverrideEnabled', 'deityBanishAfterPick', 'skillLevelGate', 'chestLevelGate', 'autoEquip', 'autoSell', 'banish', 'banishBasic', 'banishExcludeEnabled', 'repeat', 'progression', 'timedExitEnabled', 'deathMailEnabled']) if (typeof raw[key] === 'boolean') out[key] = raw[key];
+    for (const key of ['enabled', 'skills', 'dodge', 'bellShelter', 'chests', 'chestHunt', 'pickups', 'background', 'autoDoubleSpeed', 'autoReturnToGame', 'autoResumeRun', 'skillReroll', 'chestReroll', 'chestFillFirst', 'chestSmartReroll', 'deityOverrideEnabled', 'deityBanishAfterPick', 'skillLevelGate', 'chestLevelGate', 'autoEquip', 'autoSell', 'banish', 'banishBasic', 'banishExcludeEnabled', 'repeat', 'progression', 'timedExitEnabled', 'deathMailEnabled']) if (typeof raw[key] === 'boolean') out[key] = raw[key];
     for (const key of ['deityOverrides', 'deityBanishTargets']) if (typeof raw[key] === 'string') out[key] = raw[key].slice(0, 5000);
     if (Number.isInteger(Number(raw.expeditionLap)) && Number(raw.expeditionLap) >= 1 && Number(raw.expeditionLap) <= 99) out.expeditionLap = Number(raw.expeditionLap);
     for (const key of ['skillSaveAtLevel','chestSaveAtTotal']) if (Number.isFinite(Number(raw[key]))) out[key] = clamp(Math.round(Number(raw[key])), 1, 99999);
@@ -542,8 +542,10 @@ self.onmessage = event => {
       return first ? { type: 'lap', lap: nextLap, stage: first } : { type: 'wait', reason: '找不到下一周目起點，等待讀取地圖' };
     }
     const maximum = Math.max(LAP_LABELS.length, ...laps.map(l => l.lap));
-    return config.expeditionLap >= maximum ? { type: 'complete', reason: `第 ${config.expeditionLap} 周目所選地圖及後續地圖已通關，已到目前最後周目` }
-      : { type: 'wait', reason: `本周目所選地圖及後續地圖已通關，等待第 ${nextLap} 周目解鎖` };
+    if (config.expeditionLap < maximum) return { type: 'wait', reason: `本周目所選地圖及後續地圖已通關，等待第 ${nextLap} 周目解鎖` };
+    const finalStage = stages.findLast(stage => !stage.storyOnly);
+    return finalStage?.cleared === true ? { type: 'repeat-final', stage: finalStage }
+      : { type: 'wait', reason: '等待確認最後一關已通關' };
   }
   function gearOnlyBlocked(failedRequirements) {
     return failedRequirements.length > 0 && failedRequirements.every(t => /gear[\s-]*score|[戰战]力|裝備(?:分數|評分)|装备(?:分数|评分)|\bgs\b(?=\s*[:：]?\s*\d|\s*(?:不足|門檻|门槛|required))/i.test(t));
@@ -672,7 +674,7 @@ self.onmessage = event => {
     postRun: null, finishedGame: null, townKeys: [], townPulse: null, townDispatch: false, npcApproach: null, nativeDispatch: false,
     townWorldViews: new WeakMap(), townWorldHooks: new WeakSet(), townScene: null, townCamera: null, townBridge: '等待原生廣場場景',
     speedDone: false, speedApplied: false, speedAttempted: false, speedAttemptAt: 0, speedStatus: '等待進入單人遠征',
-    nativeAutoPickAttempt: null, gameEntry: null,
+    nativeAutoPickAttempt: null, gameEntry: null, resumedRunButtons: new WeakSet(),
     runJob: '', versionDialogs: new WeakSet(), lastVersionReloadAt: 0, timedExit: null, magnets: [], lastMagnetAt: 0, magnetsCollected: 0, magnetStatus: '',
     deitySeen: new WeakMap(),
     offerBooks: new WeakMap(), activeOffer: null, savedBatch: null, savedHold: false, savedOpenAt: -Infinity, manualSelection: null,
@@ -1742,12 +1744,13 @@ self.onmessage = event => {
         return flowClick(target.tab, `lap:${wantedLap}`, now);
       }
       const farming = !!state.farmPlan;
-      let stage = planned && state.stages.find(s => s.id === planned.stage);
+      let stage = planned && state.stages.find(s => s.id === planned.stage), repeatFinal = false;
       if (!planned) {
         const decision = nextExpedition(state.stages, cfg, state.laps);
-        if (decision.type === 'wait' || decision.type === 'complete') { state.progressionStatus = decision.reason; log(decision.reason); return true; }
+        if (decision.type === 'wait') { state.progressionStatus = decision.reason; log(decision.reason); return true; }
         stage = decision.stage;
-        if (decision.type === 'lap' || stage.id !== cfg.expedition) {
+        repeatFinal = decision.type === 'repeat-final';
+        if (!repeatFinal && (decision.type === 'lap' || stage.id !== cfg.expedition)) {
           const previous = Number(state.game?.difficulty?.lap || 1) === currentLap ? state.game?.stageId || cfg.expedition : cfg.expedition;
           const source = chooseFarmStage(state.stages, decision.type === 'lap' ? null : stage.id, previous);
           state.expeditionProbe = { stage: stage.id, name: stage.name, lap: decision.lap || currentLap, source: source ? { stage: source.id, lap: currentLap, name: source.name } : null };
@@ -1761,12 +1764,12 @@ self.onmessage = event => {
         setExpeditionTarget(stage.id, currentLap); state.expeditionProbe = null; state.flow = null; return true;
       }
       // 鎖定的牌也可選取；只有原生詳情能分辨評分不足或其他解鎖條件。
-      if (!card.classList.contains('sel')) return flowClick(card, `stage:${cfg.expedition}`, now);
+      if (!card.classList.contains('sel')) return flowClick(card, `stage:${stage.id}`, now);
       const go = $('#stg-go');
       if (stage.locked || !visible(go) || go.disabled) {
         const failed = [...document.querySelectorAll('#stg-detail .stg-req.no')].map(el => el.textContent.trim());
         const gearBlocked = gearOnlyBlocked(failed);
-        if (cfg.progression && !farming && gearBlocked) {
+        if (cfg.progression && !farming && !repeatFinal && gearBlocked) {
           const probe = state.expeditionProbe;
           const local = probe ? null : chooseFarmStage(state.stages, stage.id, state.game?.stageId || cfg.expedition);
           const source = probe?.source || (local && { stage: local.id, lap: currentLap, name: local.name });
@@ -1781,7 +1784,8 @@ self.onmessage = event => {
       // 保留上一張地圖，直到新局真的啟動；伺服器仍可能在出發後拒絕戰力門檻。
       setExpeditionTarget(stage.id, currentLap);
       state.launchStage = cfg.expedition; state.launchLap = cfg.expeditionLap;
-      if (cfg.progression) state.progressionStatus = farming ? `裝備分數不足，回刷第 ${currentLap} 周目 ${stage.name}；結算後再檢查${state.farmPlan.targetName}`
+      if (repeatFinal) state.progressionStatus = `已完成第 ${currentLap} 周目，重刷最後一關 · ${stage.name}`;
+      else if (cfg.progression) state.progressionStatus = farming ? `裝備分數不足，回刷第 ${currentLap} 周目 ${stage.name}；結算後再檢查${state.farmPlan.targetName}`
         : `正在開荒：第 ${cfg.expeditionLap} 周目 · ${stage.name}；未通關則重試本圖`;
       if (flowClick(go, `depart:${cfg.expedition}`, now)) log(`自動遠征：${stage.name}，沿用遊戲目前的難度設定`);
       return true;
@@ -2050,9 +2054,39 @@ self.onmessage = event => {
     button.click();
     return true;
   }
+  const canUseGameEntry = () => !window.RO_DEAD && !$('#ro-tab-dead') && (document.hidden ? cfg.background : !editingSettings());
+  const gameEntryButtonReady = button => visible(button) && !button.matches(':disabled, [aria-disabled="true"]') &&
+    !button.closest('[hidden], [inert]') && typeof button.onclick === 'function';
+  const UNFINISHED_RUN_TEXT = [
+    ['尚未結束的一局', '你在', '要從那裡繼續嗎？', '捨棄', '繼續'],
+    ['Unfinished run', 'You left a run in ', 'Do you want to continue from there?', 'Discard', 'Resume'],
+    ['Partida a medias', 'Dejaste una partida en ', '¿Quieres seguir desde ahí?', 'Descartar', 'Continuar'],
+    ['Partida inacabada', 'Você deixou uma partida em ', 'Quer continuar de onde parou?', 'Descartar', 'Continuar'],
+  ];
+  function resumeRunStep() {
+    if (!cfg.autoResumeRun || !canUseGameEntry() || !visible($('#lobby-ui'))) return false;
+    const dialog = $('#npc-dialog');
+    if (!visible(dialog)) return false;
+    const title = text(dialog, '#npc-name');
+    const words = UNFINISHED_RUN_TEXT.find(([name]) => name === title);
+    if (!words) return false;
+    const [, prefix, suffix, discardLabel, resumeLabel] = words;
+    const description = text(dialog, '#npc-text');
+    if (!description.startsWith(prefix) || !description.endsWith(suffix)) return false;
+    const [discard, resume, ...extra] = dialog.querySelectorAll('#npc-options button');
+    if (!discard || !resume || extra.length || discard.textContent.trim() !== discardLabel ||
+        resume.textContent.trim() !== resumeLabel || !resume.classList.contains('primary')) return false;
+    if (state.resumedRunButtons.has(resume) || !gameEntryButtonReady(resume) ||
+        [...document.querySelectorAll('.overlay:not(.hidden):not(#npc-dialog)')].some(visible)) return true;
+    state.resumedRunButtons.add(resume);
+    stopMove(); releaseTownKeys();
+    log('已點選「繼續」，恢復尚未結束的一局');
+    resume.click();
+    return true;
+  }
   function gameEntryStep(now) {
     if (!cfg.autoReturnToGame) { state.gameEntry = null; return false; }
-    if (window.RO_DEAD || $('#ro-tab-dead') || (document.hidden ? !cfg.background : editingSettings())) return false;
+    if (!canUseGameEntry()) return false;
 
     const pending = state.gameEntry;
     const lobby = $('#lobby-ui');
@@ -2061,12 +2095,10 @@ self.onmessage = event => {
     const dialog = $('#npc-dialog');
     const lobbyList = dialog?.querySelector('#npc-text .lb-pick');
     const choosingLobby = state.gameEntry && state.gameEntry.step !== 'enter' && visible(lobby) && visible(lobbyList);
-    const readyButton = button => visible(button) && !button.matches(':disabled, [aria-disabled="true"]') &&
-      !button.closest('[hidden], [inert]') && typeof button.onclick === 'function';
     let step, button, message;
     if (choosingLobby) {
       step = 'channel';
-      button = [...lobbyList.querySelectorAll('button.ch-row.lb[data-lb]:not(.full)')].find(readyButton);
+      button = [...lobbyList.querySelectorAll('button.ch-row.lb[data-lb]:not(.full)')].find(gameEntryButtonReady);
       if (button) message = `已選擇大廳：${text(button, 'b')}`;
     } else {
       const enter = $('#splash:not(.menu):not(.leaving) #sp-play.ready'), signOut = $('#splash #sp-leave');
@@ -2080,7 +2112,7 @@ self.onmessage = event => {
         message = '已開始遊戲，等待大廳選擇';
       }
     }
-    if (!readyButton(button)) return !!choosingLobby;
+    if (!gameEntryButtonReady(button)) return !!choosingLobby;
     const ownScreen = choosingLobby ? dialog : step === 'start' ? $('#charselect') : null;
     if ([...document.querySelectorAll('.overlay:not(.hidden)')].some(overlay => overlay !== ownScreen && visible(overlay))) return !!choosingLobby;
     if (state.gameEntry?.step === step && now - state.gameEntry.at < 5000) return true;
@@ -2094,6 +2126,7 @@ self.onmessage = event => {
       const now = performance.now();
       deathMailStep(now);
       if (gameUpdateStep()) return;
+      if (resumeRunStep()) return;
       if (gameEntryStep(now)) return;
       if (!cfg.enabled) return;
       syncBackground();
@@ -2315,7 +2348,7 @@ self.onmessage = event => {
       <label>所選地圖的周目<select data-setting="expeditionLap">${LAP_LABELS.map((name, i) => `<option value="${i + 1}">${name}${LAP_SUFFIXES[i]}</option>`).join('')}</select></label>
       <button id="read-stages">讀取遊戲副本清單</button>
       <div class="row"><label>自動開局上限（0＝不限）<input data-setting="repeatLimit" type="number" min="0" max="9999"></label><label>局間等待毫秒<input data-setting="repeatDelay" type="number" min="1500" max="60000"></label></div>
-      <p id="repeat-status" class="hint"></p><small>開荒需同時勾選自動遠征：從所選地圖開始，按原生已通關標記推進，失敗重試；包含聖誕節、元宵節，後續周目跳過劇情關。下一圖僅裝備分數不足時回刷當前已通關副本，每局結算後重查，達標即推進；跨周目也適用。沿用已勾選的結算穿裝／出售與開局上限；其他解鎖條件不足時等待。各章周目各自解鎖，開荒沿所選章節推進。六周目完成後等待，關閉開荒則固定重刷。</small>
+      <p id="repeat-status" class="hint"></p><small>開荒需同時勾選自動遠征：從所選地圖開始，按原生已通關標記推進，失敗重試；包含聖誕節、元宵節，後續周目跳過劇情關。下一圖僅裝備分數不足時回刷當前已通關副本，每局結算後重查，達標即推進；跨周目也適用。沿用已勾選的結算穿裝／出售與開局上限；其他解鎖條件不足時等待。各章周目各自解鎖，開荒沿所選章節推進。通關最後周目的最後一關後，在同一周目重刷該關；關閉開荒則固定重刷。</small>
       <h4>定時退圖刷卡</h4><label><input data-setting="timedExitEnabled" type="checkbox"> 到時收尾拾取並結束結算（固定地圖，與開荒互斥）</label>
       <div class="row"><label>局內幾分鐘後收尾<input data-setting="timedExitMinutes" type="number" min="0.1" max="180" step="0.1"></label><label>收尾最長局內秒數<input data-setting="cleanupSeconds" type="number" min="0" max="120"></label></div>
       <button id="tree-card-preset">套用樹精卡循環：一周目斐揚森林／3分鐘</button><p id="timed-exit-status" class="hint"></p>
@@ -2360,6 +2393,8 @@ self.onmessage = event => {
       <label><input data-setting="background" type="checkbox"> 背景掛機：切換分頁繼續運行</label><small id="background-status"></small>
       <label><input data-setting="autoReturnToGame" type="checkbox"> 自動返回遊戲並選擇大廳</label>
       <small>帳號仍登入時，自動進入遊戲、以目前選中的角色開始，並選擇首個可用的線上大廳。助手暫停時也適用。</small>
+      <label><input data-setting="autoResumeRun" type="checkbox"> 自動繼續尚未結束的一局</label>
+      <small>在廣場出現未結束的對局提示時點選「繼續」。可獨立開啟，助手暫停時也適用。</small>
       <label>遊戲「新版本」提示<select data-setting="gameUpdateAction"><option value="manual">手動選擇</option><option value="later">自動選「稍後」</option><option value="reload">自動選「重新整理」</option></select></label>
       <small>設定後在遊戲顯示原生新版本提示時生效，助手暫停也適用。</small>
       <label><input data-setting="autoDoubleSpeed" type="checkbox"> 進入單人遠征自動2倍速</label><small id="speed-status"></small>

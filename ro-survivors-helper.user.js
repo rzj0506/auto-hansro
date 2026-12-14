@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ro.hans幸存者助手
 // @namespace    ro-survivors-local-helper
-// @version      1.14.11
+// @version      1.14.12
 // @description  支援 HANS 與傑瑞版，按職業設定技能與寶箱優先級、自動遠征與分等級拾取。
 // @match        https://ro.hans-webgametw.com/*
 // @match        https://ycwin168.com/*
@@ -16,7 +16,7 @@
 
 (() => {
   'use strict';
-  const VERSION = '1.14.11';
+  const VERSION = '1.14.12';
   // 原生快速翻牌使用嚴格大於 150 ms 的入場鎖。
   const FAST_PICK_DELAY = 151;
   const BASIC_ANY = '__basic__';
@@ -57,7 +57,7 @@
   const DEFAULTS = {
     enabled: false, skills: true, dodge: true, bellShelter: true, chests: true, chestHunt: true, pickups: true, background: true, autoDoubleSpeed: false,
     skillPriorities: FIXED.join('\n'), skillReroll: true, chestReroll: true,
-    profileJob: '', jobProfiles: {}, gameUpdateAction: 'manual',
+    profileJob: '', jobProfiles: {}, gameUpdateAction: 'manual', autoReturnToGame: false,
     chestFillFirst: true, chestSmartReroll: true,
     storedOpenMode: 'manual', nativeAutoPickAtLevel: 0,
     deityOverrideEnabled: false, deityOverrides: '', deityBanishAfterPick: false, deityBanishTargets: '',
@@ -470,7 +470,7 @@ self.onmessage = event => {
   function validateConfig(raw, includeProfiles = true) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('設定必須是 JSON 物件');
     const out = JSON.parse(JSON.stringify(DEFAULTS));
-    for (const key of ['enabled', 'skills', 'dodge', 'bellShelter', 'chests', 'chestHunt', 'pickups', 'background', 'autoDoubleSpeed', 'skillReroll', 'chestReroll', 'chestFillFirst', 'chestSmartReroll', 'deityOverrideEnabled', 'deityBanishAfterPick', 'skillLevelGate', 'chestLevelGate', 'autoEquip', 'autoSell', 'banish', 'banishBasic', 'banishExcludeEnabled', 'repeat', 'progression', 'timedExitEnabled', 'deathMailEnabled']) if (typeof raw[key] === 'boolean') out[key] = raw[key];
+    for (const key of ['enabled', 'skills', 'dodge', 'bellShelter', 'chests', 'chestHunt', 'pickups', 'background', 'autoDoubleSpeed', 'autoReturnToGame', 'skillReroll', 'chestReroll', 'chestFillFirst', 'chestSmartReroll', 'deityOverrideEnabled', 'deityBanishAfterPick', 'skillLevelGate', 'chestLevelGate', 'autoEquip', 'autoSell', 'banish', 'banishBasic', 'banishExcludeEnabled', 'repeat', 'progression', 'timedExitEnabled', 'deathMailEnabled']) if (typeof raw[key] === 'boolean') out[key] = raw[key];
     for (const key of ['deityOverrides', 'deityBanishTargets']) if (typeof raw[key] === 'string') out[key] = raw[key].slice(0, 5000);
     if (Number.isInteger(Number(raw.expeditionLap)) && Number(raw.expeditionLap) >= 1 && Number(raw.expeditionLap) <= 99) out.expeditionLap = Number(raw.expeditionLap);
     for (const key of ['skillSaveAtLevel','chestSaveAtTotal']) if (Number.isFinite(Number(raw[key]))) out[key] = clamp(Math.round(Number(raw[key])), 1, 99999);
@@ -672,7 +672,7 @@ self.onmessage = event => {
     postRun: null, finishedGame: null, townKeys: [], townPulse: null, townDispatch: false, npcApproach: null, nativeDispatch: false,
     townWorldViews: new WeakMap(), townWorldHooks: new WeakSet(), townScene: null, townCamera: null, townBridge: '等待原生廣場場景',
     speedDone: false, speedApplied: false, speedAttempted: false, speedAttemptAt: 0, speedStatus: '等待進入單人遠征',
-    nativeAutoPickAttempt: null,
+    nativeAutoPickAttempt: null, gameEntry: null,
     runJob: '', versionDialogs: new WeakSet(), lastVersionReloadAt: 0, timedExit: null, magnets: [], lastMagnetAt: 0, magnetsCollected: 0, magnetStatus: '',
     deitySeen: new WeakMap(),
     offerBooks: new WeakMap(), activeOffer: null, savedBatch: null, savedHold: false, savedOpenAt: -Infinity, manualSelection: null,
@@ -2050,15 +2050,54 @@ self.onmessage = event => {
     button.click();
     return true;
   }
+  function gameEntryStep(now) {
+    if (!cfg.autoReturnToGame) { state.gameEntry = null; return false; }
+    if (window.RO_DEAD || $('#ro-tab-dead') || (document.hidden ? !cfg.background : editingSettings())) return false;
+
+    const pending = state.gameEntry;
+    const lobby = $('#lobby-ui');
+    if (pending && visible(lobby) && lobby.querySelector('#lobby-online.online')) state.gameEntry = null;
+    const dialog = $('#npc-dialog');
+    const lobbyList = dialog?.querySelector('#npc-text .lb-pick');
+    const choosingLobby = state.gameEntry && state.gameEntry.step !== 'enter' && visible(lobby) && visible(lobbyList);
+    const readyButton = button => visible(button) && !button.matches(':disabled, [aria-disabled="true"]') &&
+      !button.closest('[hidden], [inert]') && typeof button.onclick === 'function';
+    let step, button, message;
+    if (choosingLobby) {
+      step = 'channel';
+      button = [...lobbyList.querySelectorAll('button.ch-row.lb[data-lb]:not(.full)')].find(readyButton);
+      if (button) message = `已選擇大廳：${text(button, 'b')}`;
+    } else {
+      const enter = $('#splash:not(.menu):not(.leaving) #sp-play.ready'), signOut = $('#splash #sp-leave');
+      if (enter && visible(signOut) && !signOut.disabled) {
+        step = 'enter';
+        button = enter;
+        message = '已點選「進入遊戲」';
+      } else if ($('#charselect #pb-register.hidden') && visible($('#charselect #slots .slot.selected:not(.empty)'))) {
+        step = 'start';
+        button = $('#charselect #btn-play');
+        message = '已開始遊戲，等待大廳選擇';
+      }
+    }
+    if (!readyButton(button)) return !!choosingLobby;
+    const ownScreen = choosingLobby ? dialog : step === 'start' ? $('#charselect') : null;
+    if ([...document.querySelectorAll('.overlay:not(.hidden)')].some(overlay => overlay !== ownScreen && visible(overlay))) return !!choosingLobby;
+    if (state.gameEntry?.step === step && now - state.gameEntry.at < 5000) return true;
+    state.gameEntry = { step, at: now };
+    log(message);
+    button.click();
+    return true;
+  }
   function tick() {
     try {
-      deathMailStep(performance.now());
+      const now = performance.now();
+      deathMailStep(now);
       if (gameUpdateStep()) return;
+      if (gameEntryStep(now)) return;
       if (!cfg.enabled) return;
       syncBackground();
       if ((!document.hidden && editingSettings()) || (document.hidden && !cfg.background)) { stopMove(); return; }
       if (window.RO_DEAD || $('#ro-tab-dead')) { stopMove(); log('遊戲分頁已停用，請先在遊戲中恢復'); return; }
-      const now = performance.now();
       if (now < state.manualUntil) { stopMove(); return; }
       autoSpeedStep(now);
       if (timedExitStep(now)) { state.errorCount = 0; return; }
@@ -2318,6 +2357,8 @@ self.onmessage = event => {
       <small>單人遠征開啟安全拾取後生效。達到間隔便搜尋全圖並優先走向可安全接近的磁鐵，實際拾取後重新計時。2 倍速時，30 局內秒約為 15 秒。</small>
       <label><input data-setting="bellShelter" type="checkbox"> 鐘罩倒數自動進罩（需開啟自動避怪）</label><small id="bell-status"></small>
       <label><input data-setting="background" type="checkbox"> 背景掛機：切換分頁繼續運行</label><small id="background-status"></small>
+      <label><input data-setting="autoReturnToGame" type="checkbox"> 自動返回遊戲並選擇大廳</label>
+      <small>帳號仍登入時，自動進入遊戲、以目前選中的角色開始，並選擇首個可用的線上大廳。助手暫停時也適用。</small>
       <label>遊戲「新版本」提示<select data-setting="gameUpdateAction"><option value="manual">手動選擇</option><option value="later">自動選「稍後」</option><option value="reload">自動選「重新整理」</option></select></label>
       <small>設定後在遊戲顯示原生新版本提示時生效，助手暫停也適用。</small>
       <label><input data-setting="autoDoubleSpeed" type="checkbox"> 進入單人遠征自動2倍速</label><small id="speed-status"></small>

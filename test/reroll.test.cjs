@@ -633,7 +633,7 @@ test('automatic game entry follows the signed-in, selected character and online 
         <div id="slots"><div class="slot"></div><div class="slot selected"></div><div class="slot empty"></div></div>
         <button id="pb-register" class="hidden">建立帳號</button><button id="btn-play">開始遊戲</button>
       </div>
-      <div id="lobby-ui" class="hidden"><small id="lobby-online"></small></div>
+      <div id="lobby-ui" class="hidden"><small id="lobby-online" class="online"></small></div>
       <div id="npc-dialog" class="overlay hidden">
         <div id="npc-name">選擇大廳</div>
         <div id="npc-text"><div class="lb-pick">
@@ -662,7 +662,7 @@ test('automatic game entry follows the signed-in, selected character and online 
     doc.querySelector('button[data-lb="4"]').disabled = false;
     f.advance(100);
     assert.deepEqual(clicked, ['enter', 'start', '2']);
-    doc.querySelector('#lobby-online').classList.add('online');
+    doc.querySelector('#lobby-online').classList.add('pick');
     dialog.classList.remove('hidden');
     f.advance(6000);
     assert.deepEqual(clicked, ['enter', 'start', '2']);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ro.hans幸存者助手
 // @namespace    ro-survivors-local-helper
-// @version      1.14.12
+// @version      1.14.13
 // @description  支援 HANS 與傑瑞版，按職業設定技能與寶箱優先級、自動遠征與分等級拾取。
 // @match        https://ro.hans-webgametw.com/*
 // @match        https://ycwin168.com/*
@@ -16,7 +16,7 @@
 
 (() => {
   'use strict';
-  const VERSION = '1.14.12';
+  const VERSION = '1.14.13';
   // 原生快速翻牌使用嚴格大於 150 ms 的入場鎖。
   const FAST_PICK_DELAY = 151;
   const BASIC_ANY = '__basic__';
@@ -2056,7 +2056,8 @@ self.onmessage = event => {
 
     const pending = state.gameEntry;
     const lobby = $('#lobby-ui');
-    if (pending && visible(lobby) && lobby.querySelector('#lobby-online.online')) state.gameEntry = null;
+    // 離開廣場會移除 pick，但可能保留上一次連線的 online。
+    if (pending && visible(lobby) && lobby.querySelector('#lobby-online.online.pick')) state.gameEntry = null;
     const dialog = $('#npc-dialog');
     const lobbyList = dialog?.querySelector('#npc-text .lb-pick');
     const choosingLobby = state.gameEntry && state.gameEntry.step !== 'enter' && visible(lobby) && visible(lobbyList);

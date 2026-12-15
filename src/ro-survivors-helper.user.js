@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ro.hans幸存者助手
 // @namespace    ro-survivors-local-helper
-// @version      1.14.14
+// @version      1.14.15
 // @description  支援 HANS 與傑瑞版，按職業設定技能與寶箱優先級、自動遠征與分等級拾取。
 // @match        https://ro.hans-webgametw.com/*
 // @match        https://ycwin168.com/*
@@ -16,7 +16,7 @@
 
 (() => {
   'use strict';
-  const VERSION = '1.14.14';
+  const VERSION = '1.14.15';
   // 原生快速翻牌使用嚴格大於 150 ms 的入場鎖。
   const FAST_PICK_DELAY = 151;
   const BASIC_ANY = '__basic__';
@@ -674,7 +674,7 @@ self.onmessage = event => {
     postRun: null, finishedGame: null, townKeys: [], townPulse: null, townDispatch: false, npcApproach: null, nativeDispatch: false,
     townWorldViews: new WeakMap(), townWorldHooks: new WeakSet(), townScene: null, townCamera: null, townBridge: '等待原生廣場場景',
     speedDone: false, speedApplied: false, speedAttempted: false, speedAttemptAt: 0, speedStatus: '等待進入單人遠征',
-    nativeAutoPickAttempt: null, gameEntry: null, resumedRunButtons: new WeakSet(),
+    nativeAutoPickAttempt: null, gameEntry: null, pendingRunResume: null, resumedRunButtons: new WeakSet(),
     runJob: '', versionDialogs: new WeakSet(), lastVersionReloadAt: 0, timedExit: null, magnets: [], lastMagnetAt: 0, magnetsCollected: 0, magnetStatus: '',
     deitySeen: new WeakMap(),
     offerBooks: new WeakMap(), activeOffer: null, savedBatch: null, savedHold: false, savedOpenAt: -Infinity, manualSelection: null,
@@ -2063,23 +2063,36 @@ self.onmessage = event => {
     ['Partida a medias', 'Dejaste una partida en ', '¿Quieres seguir desde ahí?', 'Descartar', 'Continuar'],
     ['Partida inacabada', 'Você deixou uma partida em ', 'Quer continuar de onde parou?', 'Descartar', 'Continuar'],
   ];
-  function resumeRunStep() {
-    if (!cfg.autoResumeRun || !canUseGameEntry() || !visible($('#lobby-ui'))) return false;
+  const RESUME_RUN_WAIT_MS = 5000;
+  function unfinishedRunButton() {
+    if (!cfg.autoResumeRun || !canUseGameEntry() || !visible($('#lobby-ui'))) return null;
     const dialog = $('#npc-dialog');
-    if (!visible(dialog)) return false;
+    if (!visible(dialog)) return null;
     const title = text(dialog, '#npc-name');
     const words = UNFINISHED_RUN_TEXT.find(([name]) => name === title);
-    if (!words) return false;
+    if (!words) return null;
     const [, prefix, suffix, discardLabel, resumeLabel] = words;
     const description = text(dialog, '#npc-text');
-    if (!description.startsWith(prefix) || !description.endsWith(suffix)) return false;
+    if (!description.startsWith(prefix) || !description.endsWith(suffix)) return null;
     const [discard, resume, ...extra] = dialog.querySelectorAll('#npc-options button');
     if (!discard || !resume || extra.length || discard.textContent.trim() !== discardLabel ||
-        resume.textContent.trim() !== resumeLabel || !resume.classList.contains('primary')) return false;
-    if (state.resumedRunButtons.has(resume) || !gameEntryButtonReady(resume) ||
-        [...document.querySelectorAll('.overlay:not(.hidden):not(#npc-dialog)')].some(visible)) return true;
+        resume.textContent.trim() !== resumeLabel || !resume.classList.contains('primary')) return null;
+    return resume;
+  }
+  function resumeRunStep(now) {
+    const resume = unfinishedRunButton();
+    if (!gameEntryButtonReady(resume) || [...document.querySelectorAll('.overlay:not(.hidden):not(#npc-dialog)')].some(visible)) {
+      state.pendingRunResume = null;
+      return !!resume;
+    }
+    if (state.resumedRunButtons.has(resume)) return true;
+    if (state.pendingRunResume?.button !== resume) {
+      state.pendingRunResume = { button: resume, at: now };
+      stopMove(); releaseTownKeys();
+      log('尚未結束的一局，等待 5 秒後自動繼續');
+    }
+    if (now - state.pendingRunResume.at < RESUME_RUN_WAIT_MS) return true;
     state.resumedRunButtons.add(resume);
-    stopMove(); releaseTownKeys();
     log('已點選「繼續」，恢復尚未結束的一局');
     resume.click();
     return true;
@@ -2088,13 +2101,9 @@ self.onmessage = event => {
     if (!cfg.autoReturnToGame) { state.gameEntry = null; return false; }
     if (!canUseGameEntry()) return false;
 
-    const pending = state.gameEntry;
-    const lobby = $('#lobby-ui');
-    // 離開廣場會移除 pick，但可能保留上一次連線的 online。
-    if (pending && visible(lobby) && lobby.querySelector('#lobby-online.online.pick')) state.gameEntry = null;
     const dialog = $('#npc-dialog');
     const lobbyList = dialog?.querySelector('#npc-text .lb-pick');
-    const choosingLobby = state.gameEntry && state.gameEntry.step !== 'enter' && visible(lobby) && visible(lobbyList);
+    const choosingLobby = visible(dialog) && visible(lobbyList);
     let step, button, message;
     if (choosingLobby) {
       step = 'channel';
@@ -2114,7 +2123,9 @@ self.onmessage = event => {
     }
     if (!gameEntryButtonReady(button)) return !!choosingLobby;
     const ownScreen = choosingLobby ? dialog : step === 'start' ? $('#charselect') : null;
-    if ([...document.querySelectorAll('.overlay:not(.hidden)')].some(overlay => overlay !== ownScreen && visible(overlay))) return !!choosingLobby;
+    // 連線中斷時，大廳選單可以蓋在已開啟的遠征視窗上。
+    if ([...document.querySelectorAll('.overlay:not(.hidden)')].some(overlay =>
+      overlay !== ownScreen && !(choosingLobby && overlay.id === 'stages') && visible(overlay))) return choosingLobby;
     if (state.gameEntry?.step === step && now - state.gameEntry.at < 5000) return true;
     state.gameEntry = { step, at: now };
     log(message);
@@ -2126,7 +2137,7 @@ self.onmessage = event => {
       const now = performance.now();
       deathMailStep(now);
       if (gameUpdateStep()) return;
-      if (resumeRunStep()) return;
+      if (resumeRunStep(now)) return;
       if (gameEntryStep(now)) return;
       if (!cfg.enabled) return;
       syncBackground();
@@ -2392,9 +2403,9 @@ self.onmessage = event => {
       <label><input data-setting="bellShelter" type="checkbox"> 鐘罩倒數自動進罩（需開啟自動避怪）</label><small id="bell-status"></small>
       <label><input data-setting="background" type="checkbox"> 背景掛機：切換分頁繼續運行</label><small id="background-status"></small>
       <label><input data-setting="autoReturnToGame" type="checkbox"> 自動返回遊戲並選擇大廳</label>
-      <small>帳號仍登入時，自動進入遊戲、以目前選中的角色開始，並選擇首個可用的線上大廳。助手暫停時也適用。</small>
+      <small>帳號仍登入時，自動進入遊戲並以目前選中的角色開始。遊戲顯示「選擇大廳」時，自動選首個可用的線上大廳。助手暫停時也適用。</small>
       <label><input data-setting="autoResumeRun" type="checkbox"> 自動繼續尚未結束的一局</label>
-      <small>在廣場出現未結束的對局提示時點選「繼續」。可獨立開啟，助手暫停時也適用。</small>
+      <small>在廣場出現未結束的對局提示時，等 5 秒再點選「繼續」。提示關閉即取消等待。可獨立開啟，助手暫停時也適用。</small>
       <label>遊戲「新版本」提示<select data-setting="gameUpdateAction"><option value="manual">手動選擇</option><option value="later">自動選「稍後」</option><option value="reload">自動選「重新整理」</option></select></label>
       <small>設定後在遊戲顯示原生新版本提示時生效，助手暫停也適用。</small>
       <label><input data-setting="autoDoubleSpeed" type="checkbox"> 進入單人遠征自動2倍速</label><small id="speed-status"></small>

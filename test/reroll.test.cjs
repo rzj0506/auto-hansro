@@ -621,7 +621,7 @@ test('auto reload clicks the native primary button and suppresses an immediate r
   } finally { reloaded.close(); }
 });
 
-test('unfinished run prompt resumes only when configured, including while the helper is paused', async () => {
+test('unfinished run prompt waits five seconds and cancels if dismissed, including while the helper is paused', async () => {
   const f = await browserFixture();
   try {
     townMarkup(f);
@@ -631,7 +631,7 @@ test('unfinished run prompt resumes only when configured, including while the he
       doc.querySelector('#npc-text').innerHTML = message;
       doc.querySelector('#npc-options').innerHTML = `<span class="spacer"></span><button>${discard}</button><button class="primary">${resume}</button>`;
       const buttons = dialog.querySelectorAll('button');
-      buttons[0].onclick = () => clicks.push('discard');
+      buttons[0].onclick = () => { clicks.push('discard'); dialog.classList.add('hidden'); };
       buttons[1].onclick = () => clicks.push(resume);
       dialog.classList.remove('hidden');
       return buttons[1];
@@ -650,15 +650,23 @@ test('unfinished run prompt resumes only when configured, including while the he
     f.advance(1100);
     assert.deepEqual(clicks, []);
     doc.body.insertAdjacentHTML('beforeend', '<div id="loading" class="overlay hidden">載入中</div>');
-    for (const words of languages) {
+    show(...languages[0]); f.advance(100); f.advance(4999);
+    assert.deepEqual(clicks, []);
+    doc.querySelector('#npc-options button:not(.primary)').click();
+    f.advance(6000);
+    assert.deepEqual(clicks.splice(0), ['discard']);
+
+    for (const [index, words] of languages.entries()) {
       const button = show(...words);
       const loading = doc.querySelector('#loading');
-      loading.classList.remove('hidden'); f.advance(1100);
-      assert.equal(clicks.length, languages.indexOf(words));
+      loading.classList.remove('hidden'); f.advance(6000);
+      assert.equal(clicks.length, index);
       loading.classList.add('hidden');
-      button.disabled = true; f.advance(1100);
-      assert.equal(clicks.length, languages.indexOf(words));
-      button.disabled = false; f.advance(1100); f.advance(1100);
+      button.disabled = true; f.advance(6000);
+      assert.equal(clicks.length, index);
+      button.disabled = false; f.advance(100); f.advance(4999);
+      assert.equal(clicks.length, index);
+      f.advance(1); f.advance(6000);
     }
     assert.deepEqual(clicks, languages.map(words => words[3]));
     assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).autoResumeRun, true);
@@ -707,12 +715,41 @@ test('automatic game entry follows the signed-in, selected character and online 
     doc.querySelector('button[data-lb="4"]').disabled = false;
     f.advance(100);
     assert.deepEqual(clicked, ['enter', 'start', '2']);
-    doc.querySelector('#lobby-online').classList.add('pick');
-    dialog.classList.remove('hidden');
     f.advance(6000);
     assert.deepEqual(clicked, ['enter', 'start', '2']);
     assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).autoReturnToGame, true);
     assert.equal(JSON.parse(f.w.localStorage.getItem(STORAGE)).enabled, false);
+  } finally { f.close(); }
+});
+
+test('automatic game entry handles a reconnect lobby over expeditions without a prior start click', async () => {
+  const f = await browserFixture({ repeat: true, autoReturnToGame: true });
+  try {
+    townMarkup(f);
+    const doc = f.w.document, dialog = doc.querySelector('#npc-dialog');
+    const stages = doc.querySelector('#stages'), clicks = [];
+    stages.classList.remove('hidden');
+    dialog.classList.remove('hidden');
+    doc.querySelector('#npc-name').textContent = '選擇大廳';
+    doc.querySelector('#npc-text').innerHTML = `<div class="lb-pick">
+      <button class="ch-row lb full" data-lb="1" disabled><b>阿斯嘉特</b></button>
+      <button class="ch-row lb" data-lb="2"><b>斐揚</b></button>
+      <button class="ch-row lb" data-lb="3"><b>亞爾夫海姆界</b></button>
+    </div>`;
+    doc.querySelector('#npc-options').innerHTML = '<button>離線玩</button>';
+    doc.querySelector('#npc-options button').onclick = () => clicks.push('offline');
+    doc.querySelector('#stg-go').onclick = () => clicks.push('depart');
+    for (const row of dialog.querySelectorAll('[data-lb]')) {
+      row.onclick = () => { clicks.push(row.dataset.lb); dialog.classList.add('hidden'); };
+    }
+    doc.body.insertAdjacentHTML('beforeend', '<div id="loading" class="overlay">載入中</div>');
+    f.advance(100);
+    assert.deepEqual(clicks, []);
+    doc.querySelector('#loading').classList.add('hidden');
+    f.advance(100);
+    assert.deepEqual(clicks, ['2']);
+    assert.equal(stages.classList.contains('hidden'), false);
+    assert.equal(dialog.classList.contains('hidden'), true);
   } finally { f.close(); }
 });
 

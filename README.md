@@ -1,6 +1,6 @@
 # ro.hans幸存者助手
 
-基于用户提供的 **v1.3.0** 开发，当前版本 **v1.14.15**，适用于 <https://ro.hans-webgametw.com/> 和 <https://ycwin168.com/>。
+基于用户提供的 **v1.3.0** 开发，当前版本 **v1.14.16**，适用于 <https://ro.hans-webgametw.com/> 和 <https://ycwin168.com/>。
 
 [安装／更新脚本](https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.user.js) · [更新元数据](https://raw.githubusercontent.com/rzj0506/auto-hansro/userscript-release/ro-survivors-helper.meta.js)
 

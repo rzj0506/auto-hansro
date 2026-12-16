@@ -354,6 +354,52 @@ test('second-chapter expeditions switch chapter before lap and follow native pro
   } finally { f.close(); }
 });
 
+test('fixed Thanatos expedition restores a legacy map name and departs from chapter three lap six', async () => {
+  const f = await browserFixture({
+    repeat: true, progression: false, expedition: 'name:達納托斯之塔・中元鬼門祭', expeditionLap: 6,
+  });
+  try {
+    townMarkup(f);
+    const doc = f.w.document, stages = doc.querySelector('#stages'), actions = [];
+    const thanatos = 20;
+    const thirdChapter = ['天津・百鬼夜行祭', '吉芬尼亞・魔界假面舞會', '托爾火山・跨年煙火祭', '達納托斯之塔・中元鬼門祭'];
+    let chapter = 1, lap = 6, selected = 11;
+    stages.insertAdjacentHTML('afterbegin', '<div id="ch-tabs"></div>');
+    function render() {
+      doc.querySelector('#ch-tabs').innerHTML = [1, 2, 3, 4, 5].map(n =>
+        `<button data-chtab="${n}" class="${chapter === n ? 'primary' : ''}">第 ${n} 章</button>`).join('');
+      for (const tab of doc.querySelectorAll('[data-chtab]')) tab.onclick = () => {
+        chapter = Number(tab.dataset.chtab); lap = 1; selected = 17;
+        actions.push(`chapter:${chapter}`); render();
+      };
+      doc.querySelector('#lap-tabs').innerHTML = C.LAP_LABELS.map((name, i) =>
+        `<button data-laptab="${i + 1}" class="${lap === i + 1 ? 'primary' : ''}">${name}</button>`).join('');
+      for (const tab of doc.querySelectorAll('[data-laptab]')) tab.onclick = () => {
+        lap = Number(tab.dataset.laptab);
+        actions.push(`lap:${lap}`); render();
+      };
+      const maps = chapter === 1 ? [[11, '元宵燈會']] : thirdChapter.map((name, i) => [i + 17, name]);
+      doc.querySelector('#stg-list').innerHTML = maps.map(([i, name]) =>
+        `<button data-i="${i}" class="stg-card cleared${i === selected ? ' sel' : ''}"><span class="stg-card-info"><b>${name}${C.LAP_SUFFIXES[lap - 1]}<em>套裝</em></b></span></button>`).join('');
+      for (const card of doc.querySelectorAll('.stg-card')) card.onclick = () => {
+        selected = Number(card.dataset.i);
+        actions.push(`map:${selected}`); render();
+      };
+    }
+    doc.querySelector('#stg-go').onclick = () => {
+      actions.push(`depart:${chapter}:${lap}:${selected}`);
+      stages.classList.add('hidden');
+    };
+    render(); stages.classList.remove('hidden');
+    for (let i = 0; i < 8; i++) f.advance(900);
+    assert.deepEqual(actions, ['chapter:3', 'lap:6', `map:${thanatos}`, `depart:3:6:${thanatos}`]);
+    const config = JSON.parse(f.w.localStorage.getItem(STORAGE));
+    assert.equal(config.expedition, 'c3_thanatos');
+    assert.equal(config.expeditionLap, 6);
+    assert.equal(config.progression, false);
+  } finally { f.close(); }
+});
+
 test('skills panel saves the ordered list and can append a searchable skill', async () => {
   const f = await browserFixture({});
   try {
@@ -1410,7 +1456,7 @@ test('native six-lap UI reads all new maps, badges and suffixes and persists pro
     const s = expeditionScenario(f);
     f.w.document.querySelector('[data-laptab="6"]').click(); f.advance(1100);
     assert.equal(f.ui.querySelector('[data-setting="expeditionLap"]').options.length, 6);
-    assert.equal(f.ui.querySelector('[data-setting="expedition"]').options.length, 17);
+    assert.equal(f.ui.querySelector('[data-setting="expedition"]').options.length, C.STAGES.length);
     f.ui.querySelector('#diagnose').click(); const report = JSON.parse(f.ui.querySelector('#config').value);
     assert.equal(report.expedition.stageLap, 6);
     assert.equal(report.expedition.stages.find(s => s.id === 'xmas').name, '聖誕節');

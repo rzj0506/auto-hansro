@@ -9,7 +9,7 @@ const laps = Array.from({ length: 6 }, (_, i) => ({ lap: i + 1, locked: false })
 
 test('HANS and Jerry stage IDs follow the native order and share six lap labels', () => {
   // HANS 0.14.0 chapter two IDs followed by the three Jerry chapter three IDs.
-  assert.deepEqual(C.STAGES.map(s => s[0]), [...native.stages.map(s => s.id), 'c2_gef', 'c2_clock', 'c2_abyss', 'c2_glast', 'c2_nif', 'c3_amatsu', 'c3_gefenia', 'c3_thor']);
+  assert.deepEqual(C.STAGES.map(s => s[0]), [...native.stages.map(s => s.id), 'c2_gef', 'c2_clock', 'c2_abyss', 'c2_glast', 'c2_nif', 'c3_amatsu', 'c3_gefenia', 'c3_thor', 'c3_thanatos']);
   assert.equal(native.config.max, 6); assert.deepEqual(C.LAP_LABELS, native.config.label);
   assert.deepEqual(C.LAP_SUFFIXES, native.config.suffix);
   assert.equal(native.stages.find(s => s.id === 'prt_castle').storyOnly, true);
@@ -20,6 +20,13 @@ test('legacy settings keep fixed farming; laps four to six and future native tab
   assert.equal(C.validateConfig({ repeat: true }).progression, false);
   for (const lap of [1, 2, 3, 4, 5, 6, 7]) assert.equal(C.validateConfig(JSON.parse(JSON.stringify({ expeditionLap: lap, progression: true }))).expeditionLap, lap);
   for (const lap of [0, -1, 1.1, 100, Infinity, 'not-a-lap']) assert.equal(C.validateConfig({ expeditionLap: lap }).expeditionLap, 1);
+});
+
+test('legacy named Thanatos targets resolve before visiting the third chapter', () => {
+  for (const name of ['達納托斯之塔・中元鬼門祭', 'Torre de Thanatos: Festival de los Fantasmas', 'Thanatos Tower: Ghost Festival']) {
+    assert.equal(C.validateConfig({ expedition: 'name:' + name }).expedition, 'c3_thanatos');
+  }
+  assert.equal(C.validateConfig({ expedition: 'name:新地圖' }).expedition, 'name:新地圖');
 });
 
 test('uncleared map is retried even when later maps are unlocked; fixed farming always retains its map', () => {

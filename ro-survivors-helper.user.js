@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ro.hans幸存者助手
 // @namespace    ro-survivors-local-helper
-// @version      1.14.15
+// @version      1.14.16
 // @description  支援 HANS 與傑瑞版，按職業設定技能與寶箱優先級、自動遠征與分等級拾取。
 // @match        https://ro.hans-webgametw.com/*
 // @match        https://ycwin168.com/*
@@ -16,7 +16,7 @@
 
 (() => {
   'use strict';
-  const VERSION = '1.14.15';
+  const VERSION = '1.14.16';
   // 原生快速翻牌使用嚴格大於 150 ms 的入場鎖。
   const FAST_PICK_DELAY = 151;
   const BASIC_ANY = '__basic__';
@@ -34,6 +34,7 @@
     ['c2_gef', '吉芬地下迷宮'], ['c2_clock', '時計塔地下'], ['c2_abyss', '深淵之湖'],
     ['c2_glast', '克雷斯特漢姆修道院'], ['c2_nif', '尼芙菲姆原野'],
     ['c3_amatsu', '天津・百鬼夜行祭'], ['c3_gefenia', '吉芬尼亞・魔界假面舞會'], ['c3_thor', '托爾火山・跨年煙火祭'],
+    ['c3_thanatos', '達納托斯之塔・中元鬼門祭'],
   ];
   // 各章各自解鎖周目，原生 data-i 是跨章節的索引。
   const CHAPTER_LABELS = ['第一章', '第二章', '第三章'];
@@ -42,7 +43,8 @@
   const LAP_SUFFIXES = ['', '・改', '・改²', '・改³', '・改⁴', '・改⁵'];
   const STAGE_ALIASES = ['Campos de Prontera', 'Alcantarillas de Prontera', 'Barco hundido', 'Isla de Byalan', 'Bosque de Payon', 'Cueva de Payon', 'Castillo de Prontera', 'Aldea orca', 'Pirámides de Morroc', 'Bosque laberinto', 'Navidad', 'Feria de faroles de Louyang',
     'Mazmorra de Geffen', 'Sótano de la Torre del Reloj', 'Lago del Abismo', 'Monasterio de Glast Heim', 'Campos de Niflheim',
-    'Amatsu: Desfile de los Cien Demonios', 'Gefenia: Baile de Máscaras Infernal', 'Volcán de Thor: Fuegos de Año Nuevo'];
+    'Amatsu: Desfile de los Cien Demonios', 'Gefenia: Baile de Máscaras Infernal', 'Volcán de Thor: Fuegos de Año Nuevo',
+    ['Torre de Thanatos: Festival de los Fantasmas', 'Thanatos Tower: Ghost Festival']];
   const ITEM_NAMES = {
     p_regen: '回復藥水', p_cd: '冷卻藥水', p_hp: '生命藥水', p_armor: '護甲藥水', p_area: '範圍藥水', p_pickup: '採集藥水', p_greed: '貪婪藥水', p_speed: '速度藥水', p_cast: '詠唱藥水', p_reach: '近戰範圍藥水', p_dmg: '傷害藥水',
     e_crit: '爆擊秘藥', e_dmg: '傷害秘藥', e_hp: '生命秘藥', e_critdmg: '爆擊傷害秘藥', e_surprise: '驚奇秘藥', e_dot: '持續傷害秘藥', e_dodge: '迴避秘藥', e_cast: '詠唱秘藥', e_area: '範圍秘藥', e_armor: '護甲秘藥',
@@ -132,6 +134,12 @@
     .replace(/deity/g, '神格')
     .replace(/[\u3400-\u9fff]/g, ch => CHAR_MAP[ch] || ch)
     .replace(/[\s·•:：,，。!！()（）\[\]「」『』_\-]/g, '');
+  function stageByName(name, chapter) {
+    const stageNameKey = value => norm(value).replaceAll('・', '');
+    const key = stageNameKey(name);
+    return STAGES.find(([id, label], i) => (!chapter || stageChapter(id) === chapter) &&
+      [label].concat(STAGE_ALIASES[i]).some(alias => stageNameKey(alias) === key));
+  }
   const baseName = value => String(value ?? '').replace(/\s*\+\s*\d+\s*$/, '').trim();
   const tokenId = value => String(value ?? '').normalize('NFKC').match(/\[([a-z][\w.-]*)\]\s*$/i)?.[1] || '';
   const splitTiers = text => String(text || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean)
@@ -484,7 +492,11 @@ self.onmessage = event => {
     if (Number.isFinite(Number(raw.cleanupSeconds))) out.cleanupSeconds = clamp(Math.round(Number(raw.cleanupSeconds)), 0, 120);
     if (out.timedExitEnabled) out.progression = false;
     if (includeProfiles && typeof raw.chestHunt !== 'boolean' && typeof raw.chests === 'boolean') out.chestHunt = raw.chests;
-    if (typeof raw.expedition === 'string') out.expedition = raw.expedition.slice(0, 150);
+    if (typeof raw.expedition === 'string') {
+      const target = raw.expedition.slice(0, 150);
+      const stage = target.startsWith('name:') ? stageByName(target.slice(5)) : null;
+      out.expedition = stage?.[0] ?? target;
+    }
     if (Array.isArray(raw.banishExclude)) out.banishExclude = [...new Set(raw.banishExclude.filter(v => typeof v === 'string' && /^[\w.-]{1,100}$/.test(v)))].slice(0, 500);
     if (['greed', 'need', 'pass', 'manual'].includes(raw.partyRoll)) out.partyRoll = raw.partyRoll;
     if (['manual', 'later', 'reload'].includes(raw.gameUpdateAction)) out.gameUpdateAction = raw.gameUpdateAction;
@@ -664,8 +676,7 @@ self.onmessage = event => {
     lastMove: 0, lastGameTime: 0, errorCount: 0, zones: new Set(), observedGame: null,
     route: null, magnetRoutes: new WeakMap(), bell: null, bellRoute: null, bellStatus: '尚無鐘罩機制',
     stages: [], laps: [], stageChapter: 1, stageLap: 1,
-    stageCatalog: new Map(STAGES.filter(([id]) => isJerry || stageChapter(id) < 3)
-      .map(([id, name]) => [id, { id, name, chapter: stageChapter(id) }])),
+    stageCatalog: new Map(STAGES.map(([id, name]) => [id, { id, name, chapter: stageChapter(id) }])),
     progressionStatus: '從所選地圖開始，已通關則自動推進', expeditionProbe: null, farmPlan: null, flow: null, gameoverAt: null, runsStarted: 0, launchPending: false, launchStage: '', launchLap: 0,
     revealNode: null, revealAt: 0, revealClicked: false, lastListRead: 0,
     settings: null, autoPauseOriginal: null, clockWorker: null, clockFallback: null, clockRunning: false,
@@ -962,8 +973,7 @@ self.onmessage = event => {
         // 特殊地圖標記是標題內的子元素，不能把「特殊關卡」當作地圖名稱。
         if (title) for (const child of [...title.children]) child.remove();
         const name = (title?.textContent.trim() || text(card, '.stg-card-info b')).replace(/[・·]\s*改(?:[²³⁴⁵⁶⁷⁸⁹0-9]+)?\s*$/, ''), index = Number(card.dataset.i);
-        const displayedName = norm(name);
-        const byName = STAGES.find(([id, label], i) => stageChapter(id) === chapter && (norm(label) === displayedName || norm(STAGE_ALIASES[i]) === displayedName));
+        const byName = stageByName(name, chapter);
         const byIndex = STAGES[index];
         const id = card.dataset.stageId || card.dataset.stage || byName?.[0] ||
           (cards.length === chapterSize && byIndex && stageChapter(byIndex[0]) === chapter ? byIndex[0] : `name:${name}`);

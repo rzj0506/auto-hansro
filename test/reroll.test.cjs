@@ -2498,3 +2498,116 @@ test('missing or stale native town scene stops navigation instead of repeating a
   f.advance(2000);assert.equal(keys,0);assert.match(f.ui.querySelector('#status').textContent,/實際座標/);
  }finally{f.close();}
 });
+
+const expeditionStatsKey = id => 'ro-survivors-helper.expedition-stats.v1.' + id;
+
+test('stats count native solo settlements once and ignore departures and other modes', async () => {
+  const f = await browserFixture();
+  try {
+    f.ui.querySelector('#toggle').click();
+    const read = () => JSON.parse(f.w.localStorage.getItem(expeditionStatsKey('offline')));
+    const nativeRun = overrides => {
+      const g = { ...f.game, stageId: 'payon', state: 'playing',
+        events: { onGameOver(won) { assert.equal(this, g.events); g.state = 'over'; return won; } },
+        ...overrides,
+      };
+      f.hooks.start[0](g);
+      return g;
+    };
+    const win = nativeRun();
+    assert.equal(win.events.onGameOver(true), true);
+    win.events.onGameOver(true);
+    const failed = nativeRun({ difficulty: { solo: { stage: 'payon' } } });
+    failed.events.onGameOver(false);
+    const left = nativeRun();
+    left.state = 'over';
+    f.hooks.tick[0](left);
+    nativeRun({ endless: true }).events.onGameOver(false);
+    nativeRun({ replayMoves: [] }).events.onGameOver(true);
+    nativeRun({ coop: {} }).events.onGameOver(false);
+    assert.equal(read().wins, 1);
+    assert.equal(read().losses, 1);
+  } finally { f.close(); }
+});
+
+test('statistics tab syncs the native cap and resets only local cumulative values', async () => {
+  const f = await browserFixture();
+  try {
+    const { w, ui } = f;
+    const at = Date.now();
+    const key = expeditionStatsKey(12);
+    w.localStorage.setItem(key, JSON.stringify({ ...C.newExpeditionStats(at - 1000), wins: 8, losses: 2 }));
+    w.localStorage.setItem('ro-survivors-session', JSON.stringify({ id: 12, token: 'fixture' }));
+    w.sessionStorage.setItem('ro-survivors.lobby-key', 'test-tab');
+    w.dispatchEvent(new w.Event('ro-account'));
+    const refresh = ui.querySelector('#stats-sync');
+    const data = { on: 1, now: at, resetAt: at + 3600000, cap: 2500, wkGot: 445, coin: 295, log: [
+      { t: at - 500, n: 24, k: 'clear', first: 1 },
+      { t: at - 400, n: -150, k: 'buy' },
+      { t: at - 100, n: 6, k: 'solo' },
+    ] };
+    let calls = 0;
+    w.fetch = async (url, options) => {
+      calls++;
+      assert.equal(url.href, 'https://ro.hans-webgametw.com/api/raidshop');
+      assert.equal(options.method, undefined);
+      assert.equal(options.headers['x-ro-tab'], 'test-tab');
+      assert.equal(options.redirect, 'error');
+      return { ok: true, json: async () => data };
+    };
+    const value = id => ui.getElementById('stats-' + id).textContent;
+    ui.querySelector('#mini').click();
+    const gear = ui.querySelector('#tab-gear');
+    gear.click();
+    gear.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    assert.equal(ui.activeElement.id, 'tab-stats');
+    assert.equal(ui.querySelectorAll('[role="tabpanel"]:not([hidden])').length, 1);
+    assert.equal(value('week'), '尚未同步');
+    assert.equal(value('wins'), '8');
+    for (let i = 0; i < 2; i++) {
+      refresh.click();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(value('medals'), '30');
+      assert.equal(value('week').replaceAll(',', ''), '445 / 2500');
+    }
+    assert.equal(calls, 2);
+    const previous = JSON.parse(w.localStorage.getItem(key));
+    w.confirm = () => true;
+    ui.querySelector('#stats-clear').click();
+    const cleared = JSON.parse(w.localStorage.getItem(key));
+    assert(cleared.startedAt > previous.startedAt);
+    assert.deepEqual(cleared.weekly, previous.weekly);
+    assert.equal(value('wins'), '0');
+    assert.equal(value('losses'), '0');
+    assert.equal(value('medals'), '0');
+    refresh.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(value('week').replaceAll(',', ''), '445 / 2500');
+    assert.equal(value('medals'), '0');
+    w.localStorage.setItem('ro-survivors-session', JSON.stringify({ id: 13, token: 'other-fixture' }));
+    w.dispatchEvent(new w.Event('ro-account'));
+    assert.equal(value('week'), '尚未同步');
+    assert.equal(value('medals'), '0');
+    assert.equal(calls, 3);
+  } finally { f.close(); }
+});
+
+test('medal ledger keeps earned totals through rollover and deduplicates equal timestamps', () => {
+  const synced = C.readMedalLedger(C.newExpeditionStats(1000), {
+    on: true, cap: 900, wkGot: 60, now: 1800, resetAt: 2000, log: [
+      { t: 1000, k: 'clear', n: 12 },
+      { t: 1500, k: 'solo', n: 3 },
+      { t: 1500, k: 'solo', n: 3 },
+      { t: 1500, k: 'gm', n: 30 },
+    ],
+  }, 1900);
+  assert.equal(synced.medals, 6);
+  assert.equal(synced.weekly.validUntil, 2100);
+  const newWeek = { on: true, cap: 2500, wkGot: 0, now: 2010, resetAt: 5000 };
+  const next = C.readMedalLedger(synced, newWeek, 2100);
+  assert.equal(next.medals, 6);
+  assert.equal(next.weekly.earned, 0);
+  assert.equal(next.weekly.cap, 2500);
+  assert.equal(C.readMedalLedger(next, { ...newWeek, now: 1999 }, 2100), null);
+  assert.equal(C.readMedalLedger(next, { ...newWeek, resetAt: 2000 }, 2100), null);
+});

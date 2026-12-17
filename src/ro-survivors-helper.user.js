@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ro.hans幸存者助手
 // @namespace    ro-survivors-local-helper
-// @version      1.14.16
+// @version      1.14.17
 // @description  支援 HANS 與傑瑞版，按職業設定技能與寶箱優先級、自動遠征與分等級拾取。
 // @match        https://ro.hans-webgametw.com/*
 // @match        https://ycwin168.com/*
@@ -16,7 +16,7 @@
 
 (() => {
   'use strict';
-  const VERSION = '1.14.16';
+  const VERSION = '1.14.17';
   // 原生快速翻牌使用嚴格大於 150 ms 的入場鎖。
   const FAST_PICK_DELAY = 151;
   const BASIC_ANY = '__basic__';
@@ -117,6 +117,41 @@
   const isExpeditionDeath = game => !!(game?.player?.dead === true && typeof game.stageId === 'string' && game.stageId.length > 0
     && !game.coop && !game.endless && !game.story && !game.isStory && !game.replayMoves
     && ['playing', 'over', 'paused', 'levelup', 'reveal'].includes(game.state));
+  const countedExpedition = game => !!(game?.stageId && !game.coop && !game.endless && !game.story && !game.isStory
+    && !game.script?.story && !game.replayMoves && !game.difficulty?.dboss);
+  const newExpeditionStats = (startedAt, weekly = null) => ({
+    startedAt, wins: 0, losses: 0, medals: 0, lastMedalAt: startedAt, lastMedalRows: {}, weekly,
+  });
+  const positiveInt = value => Number.isSafeInteger(value) && value > 0;
+  function readMedalLedger(stats, data, receivedAt) {
+    if (!data?.on || data.guest || data.err || !positiveInt(data.cap) || !Number.isSafeInteger(data.wkGot)
+      || data.wkGot < 0 || data.wkGot > data.cap || !positiveInt(data.resetAt)) return null;
+    const serverNow = positiveInt(data.now) ? data.now : receivedAt;
+    if (data.resetAt <= serverNow || stats.weekly?.serverNow > serverNow) return null;
+    const next = { ...stats, weekly: {
+      earned: data.wkGot, cap: data.cap, validUntil: receivedAt + data.resetAt - serverNow, serverNow, syncedAt: receivedAt,
+    } };
+    // 只累計勳章帳本的實際入帳數。同一毫秒可能有多筆紀錄。
+    const rows = Array.isArray(data.log) ? data.log.filter(row => positiveInt(row?.n)
+      && positiveInt(row.t) && row.t > stats.startedAt && row.t >= stats.lastMedalAt
+      && typeof row.k === 'string' && row.k !== '' && !['buy', 'gm', 'seal'].includes(row.k)) : [];
+    const counts = new Map();
+    for (const row of rows.sort((a, b) => a.t - b.t)) {
+      if (row.t > next.lastMedalAt) {
+        next.lastMedalAt = row.t;
+        next.lastMedalRows = {};
+        counts.clear();
+      }
+      const key = JSON.stringify([row.k, row.rid, row.n, row.first, row.what]);
+      const count = (counts.get(key) || 0) + 1;
+      counts.set(key, count);
+      if (count <= (next.lastMedalRows[key] || 0)) continue;
+      if (next.lastMedalRows === stats.lastMedalRows) next.lastMedalRows = { ...stats.lastMedalRows };
+      next.lastMedalRows[key] = count;
+      next.medals += row.n;
+    }
+    return next;
+  }
   function deathMailEvent(game, occurredAt) {
     const seconds = Math.max(0, Math.floor(Number(game?.time) || 0)), lap = Math.max(1, Math.floor(Number(game?.difficulty?.lap) || 1));
     const stageId = String(game?.stageId || '').slice(0, 100), jobId = gameJobId(game);
@@ -653,7 +688,10 @@ self.onmessage = event => {
     return best;
   }
   const core = { VERSION, DEFAULTS, FIXED, BASIC_ANY, STAGES, LAP_LABELS, LAP_SUFFIXES, PROFILE_KEYS, profileSettings, gameJobId, gameBaseJobId, restoreConfig, timedExitDue, EMAILJS_ENDPOINT, MAIL_DEFAULTS, normalizeMailSettings, mailSettingsError, isExpeditionDeath, deathMailEvent, emailjsPayload, BACKGROUND_WORKER_SOURCE, needsBackgroundClock, clampPanelPosition, norm, baseName, tokenId, splitTiers, matchToken, tierOf, rarityOf, resolveItem, chestCardIdentity, upgradeOf, skillId, chooseSkill, banishCandidate, displayPriority, appendPriorityTier, pickupPriority, pickupTargets, chestFilledSlots, rankChest, chestTargets, deityListTier, protectsDeity, deityBanishCandidate, deityOverrideCandidate, chestDecision, validateConfig, nextExpedition, gearOnlyBlocked, chooseFarmStage, pointSegmentDistance, insideZone, readBellShelters, chooseBellShelter, planMove, townDirection, totalSkillLevels, chestTotalLevels, levelSavePolicy, townWorldPlan, townNpcPositions, storedKindAllowed, storedCounts };
-  if (typeof module === 'object' && module.exports) { module.exports = core; return; }
+  if (typeof module === 'object' && module.exports) {
+    module.exports = { ...core, countedExpedition, newExpeditionStats, readMedalLedger };
+    return;
+  }
   if (typeof window === 'undefined' || window.top !== window.self) return;
   if (window.__RO_SURVIVORS_HELPER__) return;
 
@@ -664,6 +702,8 @@ self.onmessage = event => {
   const MAIL_DIGEST_STORAGE = 'ro-survivors-helper.mail-digest.v1';
   const MAIL_DIGEST_LIMIT = 40;
   const POSITION_STORAGE = 'ro-survivors-helper.panel-position.v1';
+  const STATS_STORAGE = 'ro-survivors-helper.expedition-stats.v1';
+  const MEDAL_POLL_INTERVAL = 120000;
   let cfg = restoreConfig(DEFAULTS);
   try { const saved = localStorage.getItem(STORAGE); if (saved) cfg = restoreConfig(JSON.parse(saved)); } catch (error) { console.warn('[RO助手] 設定讀取失敗', error); }
   let mailSettings = { ...MAIL_DEFAULTS };
@@ -693,6 +733,7 @@ self.onmessage = event => {
   };
   let root, panel, ui, interval, attachTimer;
   let pickerWake = null;
+  let statsKey = '', expeditionStats, medalCheckAt = 0, medalRequest = null, medalStatus = '';
   const $ = selector => document.querySelector(selector);
   const text = (element, selector) => element?.querySelector(selector)?.textContent?.trim() || '';
   const editingSettings = () => !panel?.hidden && /^(INPUT|TEXTAREA|SELECT)$/.test(ui?.activeElement?.tagName);
@@ -707,6 +748,116 @@ self.onmessage = event => {
     const id = cfg.profileJob;
     cfg.jobProfiles[id] = { ...profileSettings(cfg), label: BASE_JOB_NAMES[id] };
     try { localStorage.setItem(STORAGE, JSON.stringify(cfg)); } catch { log('設定無法儲存；請檢查瀏覽器儲存空間'); }
+  }
+  function gameSession() {
+    try {
+      const session = JSON.parse(localStorage.getItem('ro-survivors-session') || 'null');
+      if (positiveInt(session?.id) && typeof session.token === 'string' && session.token) return session;
+    } catch {}
+    return null;
+  }
+  function saveExpeditionStats(next) {
+    expeditionStats = next;
+    try { localStorage.setItem(statsKey, JSON.stringify(next)); } catch {}
+  }
+  function loadExpeditionStats(session = gameSession()) {
+    const key = `${STATS_STORAGE}.${session?.id ?? 'offline'}`;
+    if (key !== statsKey) {
+      statsKey = key;
+      expeditionStats = null;
+      medalStatus = '';
+      medalCheckAt = 0;
+    }
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) || 'null');
+      if (positiveInt(saved?.startedAt)) expeditionStats = saved;
+    } catch {}
+    if (!expeditionStats) saveExpeditionStats(newExpeditionStats(Date.now()));
+    return expeditionStats;
+  }
+  function trackExpeditionResult(game) {
+    if (!countedExpedition(game) || typeof game.events?.onGameOver !== 'function') return;
+    loadExpeditionStats();
+    const key = statsKey, original = game.events.onGameOver;
+    let recorded = false;
+    game.events.onGameOver = function (won) {
+      const result = original.apply(this, arguments);
+      if (recorded || game.state !== 'over' || typeof won !== 'boolean') return result;
+      recorded = true;
+      const stats = loadExpeditionStats();
+      if (statsKey === key) {
+        const field = won ? 'wins' : 'losses';
+        saveExpeditionStats({ ...stats, [field]: stats[field] + 1 });
+        medalCheckAt = Math.min(medalCheckAt, performance.now() + 8000);
+        renderExpeditionStats();
+      }
+      return result;
+    };
+  }
+  async function syncExpeditionMedals(manual = false) {
+    const session = gameSession();
+    loadExpeditionStats(session);
+    if (!session || window.RO_DEAD || $('#ro-tab-dead')) {
+      if (manual) medalStatus = '請先在本分頁登入並進入遊戲';
+      renderExpeditionStats();
+      return;
+    }
+    if (medalRequest || (!manual && performance.now() < medalCheckAt)) return;
+    let tab;
+    try { tab = sessionStorage.getItem('ro-survivors.lobby-key'); } catch {}
+    if (!tab) {
+      if (manual) medalStatus = '請先進入遊戲，讓遊戲完成分頁連線';
+      renderExpeditionStats();
+      return;
+    }
+    const url = new URL('api/raidshop', document.baseURI);
+    if (url.origin !== location.origin) return;
+    const request = { key: statsKey };
+    medalRequest = request;
+    medalCheckAt = performance.now() + MEDAL_POLL_INTERVAL;
+    renderExpeditionStats();
+    try {
+      // 使用遊戲本身的唯讀勳章帳本請求，保留原生分頁身分。
+      const response = await fetch(url, {
+        headers: { 'x-session': session.token, 'x-ro-tab': tab },
+        cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(12000),
+      });
+      if (!response.ok) throw new Error('Medal ledger unavailable');
+      const data = await response.json();
+      const currentSession = gameSession();
+      if (currentSession?.token !== session.token) return;
+      const stats = loadExpeditionStats(currentSession);
+      const next = readMedalLedger(stats, data, Date.now());
+      if (!next) throw new Error('Invalid medal ledger');
+      saveExpeditionStats(next);
+      medalStatus = '';
+    } catch {
+      if (statsKey === request.key) medalStatus = '暫時無法同步勳章，稍後會再讀取';
+    } finally {
+      medalRequest = null;
+      renderExpeditionStats();
+    }
+  }
+  function renderExpeditionStats(now = Date.now()) {
+    const page = ui?.querySelector('#page-stats');
+    if (!page || panel.hidden || page.hidden || !expeditionStats) return;
+    const { startedAt, wins, losses, medals, weekly } = expeditionStats;
+    const validWeek = weekly && now < weekly.validUntil;
+    const values = {
+      'stats-started': new Date(startedAt).toLocaleString('zh-TW', { hour12: false }),
+      'stats-wins': wins.toLocaleString(), 'stats-losses': losses.toLocaleString(), 'stats-medals': medals.toLocaleString(),
+      'stats-week': validWeek ? `${weekly.earned.toLocaleString()} / ${weekly.cap.toLocaleString()}` : '尚未同步',
+      'stats-sync-status': medalRequest?.key === statsKey ? '正在同步勳章…' : medalStatus || (validWeek
+        ? `勳章更新於 ${new Date(weekly.syncedAt).toLocaleString('zh-TW', { hour12: false })}` : '進入遊戲後會自動讀取勳章帳本'),
+    };
+    for (const [id, value] of Object.entries(values)) {
+      const el = ui.getElementById(id);
+      if (el.textContent !== value) el.textContent = value;
+    }
+    const progress = ui.getElementById('stats-week-progress');
+    progress.hidden = !validWeek;
+    if (validWeek) { progress.max = weekly.cap; progress.value = weekly.earned; }
+    ui.getElementById('stats-sync').disabled = medalRequest?.key === statsKey;
   }
   function populateMailSettings() {
     for (const input of ui.querySelectorAll('[data-mail]')) input.value = mailSettings[input.dataset.mail] || '';
@@ -1024,6 +1175,7 @@ self.onmessage = event => {
     if (job && (state.game !== g || state.runJob !== job)) { state.runJob = job; syncProfile(g); }
     if (state.game === g) return;
     stopMove(); state.game = g; state.route = null; state.bell = null; state.bellRoute = null; state.bellStatus = '尚無鐘罩機制'; state.velocities = new WeakMap(); resetPicker();
+    trackExpeditionResult(g);
     if (state.launchPending) { state.runsStarted++; log(`第 ${state.runsStarted} 次自動遠征已開始`); }
     state.launchPending = false; state.flow = null; state.gameoverAt = null;
     state.expeditionProbe = null; state.farmPlan = null;
@@ -2257,17 +2409,51 @@ self.onmessage = event => {
   function fitPanelPosition(remember = false) {
     if (!root) return;
     const rect = root.getBoundingClientRect();
-    const size = { width: rect.width || (panel?.hidden ? 84 : 390), height: rect.height || 42 };
+    const size = { width: rect.width || (panel?.hidden ? 84 : 560), height: rect.height || 42 };
     const point = clampPanelPosition({ x: parseFloat(root.style.left), y: parseFloat(root.style.top) }, size, { width: window.innerWidth, height: window.innerHeight });
     root.style.left = `${point.x}px`; root.style.top = `${point.y}px`; root.style.right = 'auto';
     if (remember) { try { localStorage.setItem(POSITION_STORAGE, JSON.stringify(point)); } catch {} }
     return point;
   }
   function resetPanelPosition() {
-    root.style.left = `${window.innerWidth - (panel.hidden ? 100 : 410)}px`; root.style.top = '90px'; fitPanelPosition();
+    root.style.left = `${window.innerWidth - (panel.hidden ? 100 : 576)}px`; root.style.top = '90px'; fitPanelPosition();
     try { localStorage.removeItem(POSITION_STORAGE); } catch {}
   }
-  function togglePanel() { panel.hidden = !panel.hidden; fitPanelPosition(); }
+  function togglePanel() {
+    panel.hidden = !panel.hidden;
+    ui.querySelector('#mini').setAttribute('aria-expanded', String(!panel.hidden));
+    fitPanelPosition();
+    if (!panel.hidden) renderExpeditionStats();
+  }
+  function installPanelTabs() {
+    const list = ui.querySelector('.settings-tabs');
+    const tabs = [...list.querySelectorAll('[role="tab"]')];
+    const selectTab = selected => {
+      for (const tab of tabs) {
+        const active = selected === tab;
+        tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
+        ui.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
+      }
+      ui.querySelector('.panel-content').scrollTop = 0;
+      renderExpeditionStats();
+      fitPanelPosition();
+    };
+    list.addEventListener('click', event => {
+      const tab = event.target.closest('[role="tab"]');
+      if (tab) selectTab(tab);
+    });
+    list.addEventListener('keydown', event => {
+      const index = tabs.indexOf(event.target);
+      if (index < 0 || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+        : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+      selectTab(tabs[next]);
+      tabs[next].focus();
+    });
+    ui.querySelector('.panel-content').addEventListener('toggle', () => fitPanelPosition(), true);
+  }
   function installPanelDrag() {
     try {
       const stored = JSON.parse(localStorage.getItem(POSITION_STORAGE) || 'null');
@@ -2308,136 +2494,232 @@ self.onmessage = event => {
       :host{all:initial;color:#edf2ff;font:13px/1.6 system-ui,"Microsoft YaHei",sans-serif}*{box-sizing:border-box}button,input,select,textarea{font:inherit}button,select{cursor:pointer}button{border:1px solid #48628d;background:#253651;color:#e9f1ff;border-radius:7px;padding:5px 10px}button:hover{background:#354e76}button.on{background:#17654a}#mini{box-shadow:0 3px 15px #0008}#panel{width:390px;max-width:calc(100vw - 24px);max-height:calc(100vh - 130px);overflow:auto;background:#111d2af5;border:1px solid #50688b;border-radius:12px;box-shadow:0 8px 35px #0009;padding:15px;margin-top:7px}#panel[hidden]{display:none}.top{display:flex;gap:8px;align-items:center}.top strong{flex:1}#status{white-space:pre-wrap;color:#9fe3d0;margin:10px 0}label{display:block;margin:8px 0}input:not([type=checkbox]),select,textarea{width:100%;background:#0b1421;color:#e5edff;border:1px solid #40526c;border-radius:6px;padding:6px}input[type=checkbox]{accent-color:#5ad5ac}textarea{min-height:88px;resize:vertical}small,.hint{color:#adc0db}details{border-top:1px solid #31425d;padding-top:8px;margin-top:12px}summary{cursor:pointer;font-weight:650}h4{margin:12px 0 4px;color:#9bd9ff}#log{white-space:pre-wrap;word-break:break-word;font:11px/1.6 Consolas,monospace;max-height:160px;overflow:auto;color:#becce2}.row{display:flex;gap:8px}.row>*{flex:1}.checkrow{display:flex;flex-wrap:wrap;gap:0 12px}.checkrow label{margin:4px 0}.buttons{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}#config{min-height:150px}p{margin:7px 0}
       input[type=radio]{width:auto;accent-color:#5ad5ac}#banish-list{max-height:190px;overflow:auto;border:1px solid #31425d;border-radius:6px;padding:6px;margin-top:6px}#banish-list label{margin:3px 0}
       #drag-handle,#mini{touch-action:none;cursor:grab}#drag-handle strong{user-select:none}#drag-handle button{cursor:pointer}
+      #panel{
+        display:flex;flex-direction:column;width:560px;max-height:min(740px,calc(100dvh - 56px));
+        padding:0;overflow:hidden;background:#101c29;border-color:#34475b;border-radius:13px;
+      }
+      .panel-header{flex:none;background:#142435;border-bottom:1px solid #34475b}
+      #drag-handle{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 14px}
+      #drag-handle strong{min-width:0;font-size:15px;color:#f3f7ff}
+      .panel-version{margin-left:4px;font-weight:400;font-size:11px;color:#a6bdd1}
+      .panel-actions{display:flex;gap:6px;flex-shrink:0}
+      .panel-actions button{padding:4px 8px}
+      .run-strip{display:flex;align-items:center;gap:12px;padding:4px 14px 10px}
+      #toggle{flex-shrink:0;min-height:34px;padding-inline:12px}
+      #status{
+        display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+        overflow:hidden;margin:0;font-size:12px;color:#b4d9d4;overflow-wrap:anywhere;
+      }
+      .settings-tabs{
+        display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;padding:0 10px;
+      }
+      .settings-tabs button{
+        min-height:36px;padding:6px 2px;background:transparent;color:#b4c5d7;
+        border:0;border-bottom:2px solid transparent;border-radius:6px 6px 0 0;
+      }
+      .settings-tabs button:hover{background:#203448;color:#f4f8ff}
+      .settings-tabs button[aria-selected="true"]{border-bottom-color:#69dcb7;background:#213b42;color:#c5ffeb;font-weight:650}
+      button:focus-visible,summary:focus-visible{outline:2px solid #86e4c8;outline-offset:-2px}
+      .panel-content{overflow:auto;min-height:0;overscroll-behavior:contain;padding:12px 14px 16px}
+      .settings-page{display:grid;gap:8px;min-width:0}
+      .settings-page[hidden],progress[hidden]{display:none}
+      .settings-page details{margin:0;padding:0 11px;border:1px solid #34475b;border-radius:8px;background:#162536}
+      .settings-page details[open]{padding-bottom:11px}
+      .settings-page summary{padding:10px 1px;color:#e7f3ff}
+      .settings-page details[open]>summary{border-bottom:1px solid #34475b;margin-bottom:8px}
+      .settings-page .row>*{min-width:0}
+      .page-status{margin:0 0 2px}
+      .stats-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+      .stat-card{
+        display:grid;align-content:start;gap:3px;padding:11px 12px;min-height:83px;
+        border:1px solid #34475b;border-radius:8px;background:#162536;
+      }
+      .stat-card span,.stats-note,.stats-since{color:#b4c5d7}
+      .stat-card strong{font-size:20px;line-height:1.3;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+      .stat-card progress{width:100%;height:7px;accent-color:#69dcb7}
+      .stats-since{margin:0}
+      .stats-since strong{color:#edf2ff}
+      .stats-actions{justify-content:flex-end;margin-top:1px}
+      #stats-sync-status{margin:0}
+      @media(max-width:395px){
+        #drag-handle,.run-strip{padding-left:9px;padding-right:9px}
+        #drag-handle strong,.settings-tabs button{font-size:12px}
+        .settings-tabs{gap:2px;padding:0 5px}
+        .panel-content{padding:9px}
+      }
     </style>
-    <button id="mini" title="ro.hans幸存者助手：點擊展開／收起，按住拖動移位 (F9)">ro.hans</button>
-    <section id="panel" hidden>
-      <div class="top" id="drag-handle"><strong title="按住標題拖動">ro.hans幸存者助手 ${VERSION} · 拖動</strong><button id="reset-position">歸位</button><button id="close">收起</button></div>
-      <div id="status"></div><button id="toggle">啟動 (F8)</button>
-      <p id="magnet-status" class="hint" hidden></p>
-      <p id="victory-loot-status" class="hint" hidden></p>
-      <p id="owned" class="hint"></p>
-      <details><summary>職業配置與技能優先級</summary>
-      <label>基礎職業<select id="job-profile"></select></label>
-      <button id="copy-shared-profile">把舊版共用備份複製到此職業</button>
-      <small>同一基礎職業的一轉、二轉與三轉共用技能與寶箱配置。手動切換編輯時暫停助手，啟動後自動載入目前角色的基礎職業。</small>
-      <label>技能優先級（每行一級，同級用 | 分隔）<textarea data-setting="skillPriorities" spellcheck="false" maxlength="${SKILL_PRIORITY_LIMIT}" placeholder="技能名稱或 ID"></textarea></label>
-      <div class="row"><input id="skill-priority-add" list="skills-list" aria-label="搜尋技能" placeholder="搜尋技能或輸入 ID"><button id="skill-priority-add-button" type="button">加入清單</button></div>
-      <label>加入位置<select id="skill-priority-tier"><option value="new">新增優先級</option></select></label>
-      <datalist id="skills-list"><option value="普攻（所有武器）"></option></datalist>
-      <small>由上到下選牌。同級先選稀有度較高的牌，再優先升級目前等級較低的技能。</small>
-      </details>
-      <details><summary>遠征死亡郵件提醒（EmailJS）</summary>
-      <label><input data-setting="deathMailEnabled" type="checkbox"> 啟用單人遠征死亡郵件（可獨立運行）</label>
-      <label>合併通知間隔（分鐘，0＝逐封即時發送）<input data-setting="deathMailDigestMinutes" type="number" min="0" max="1440" step="1"></label>
-      <small>從首筆死亡開始計時，到時寄一封摘要。分頁保持開啟即可累積，重新整理後可繼續。</small>
-      <label>收件郵箱<input data-mail="toEmail" type="email" maxlength="254" autocomplete="off" placeholder="你的收件郵箱"></label>
-      <label>EmailJS Service ID<input data-mail="serviceId" maxlength="100" autocomplete="off" placeholder="service_xxx"></label>
-      <label>EmailJS Template ID<input data-mail="templateId" maxlength="100" autocomplete="off" placeholder="template_xxx"></label>
-      <label>EmailJS Public Key（公開密鑰）<input data-mail="publicKey" type="password" maxlength="200" autocomplete="off" placeholder="只需 Public Key，無需郵箱密碼或 Private Key"></label>
-      <div class="buttons"><button id="mail-save">保存通知設定</button><button id="mail-test">發送測試郵件</button><button id="mail-clear">清空通知設定</button></div><small id="mail-status"></small>
-      <p class="hint">EmailJS 模板：To Email 填 <code>{{to_email}}</code>，Subject 填 <code>{{title}}</code>，正文放 <code>{{message}}</code>。先保存設定，再發送測試郵件，收到後勾選死亡提醒。</p>
-      <small>每局死亡只記一次。通關、定時退圖、劇情／爬塔／組隊／PVP／錄像不計入。通知含職業、副本、周目、局內存活時間、等級及擊殺數，會送到 EmailJS。郵箱與服務參數只存本瀏覽器，不隨職業切換或通用配置導出；失敗／逾時不自動重發同一局。</small>
-      </details>
-      <details><summary>重抽設定</summary>
-      <div class="checkrow"><label><input data-setting="skillReroll" type="checkbox"> 局內技能：允許重抽</label><label><input data-setting="chestReroll" type="checkbox"> 寶箱：允許重抽</label></div>
-      <small>兩個開關獨立生效。技能僅在沒有合規選項時重抽整組，關閉後等待手動選擇；寶箱關閉後按現有牌優先級與下方處理方式選擇或等待。沿用下方重抽上限與保留次數。</small>
-      </details>
-      <details><summary>新版技能／寶箱保存與開啟</summary>
-      <div class="checkrow"><label><input data-native-save="skill" type="checkbox"> 遊戲：保存升級選卡</label><label><input data-native-save="chest" type="checkbox"> 遊戲：保存寶箱</label></div>
-      <div class="row">${[['skills', '技能牌'], ['chests', '寶箱']].map(([key, label]) => `<label>${label}處理方式<select data-card-policy="${key}"><option value="manual">全程手動</option><option value="pick">只自動選已開啟的牌</option><option value="open">自動開啟並選牌</option></select></label>`).join('')}</div>
-      <label><input data-setting="skillLevelGate" type="checkbox"> 技能：按局內角色等級，自動即選／保存</label>
-      <label>角色達到幾級後保存技能<input data-setting="skillSaveAtLevel" type="number" min="1" max="99999" step="1"></label>
-      <label><input data-setting="chestLevelGate" type="checkbox"> 寶箱：按五欄總等級，自動即選／保存</label>
-      <label>寶箱總等級達到多少後保存<input data-setting="chestSaveAtTotal" type="number" min="1" max="99999" step="1"></label>
-      <small>兩項分別勾選、隨職業保存。未達標立即選牌，並自動拿出已保存的該類牌；達到閾值即保存，保留尚未選的牌。等級規則優先於自動開啟設定，適用於啟動助手且未選「全程手動」的類型。角色看局內等級；寶箱首張＝1級、+N＝N+1級，空欄＝0，五欄相加。手動開啟可接管，不會擅自丟棄牌。</small>
-      <div class="buttons"><button id="stored-skill">立即開技能牌</button><button id="stored-chest">立即開寶箱</button><button id="stored-keep">繼續保存目前牌</button></div>
-      <small id="stored-status"></small><br><small>保存開關與遊戲暫停選單同步。啟動助手後，預設只自動選已開啟的牌。只開一種時，原生連選若轉到另一種，助手會將其繼續保存。手動按「繼續保存」會暫緩本局自動開啟，按開啟／B 鍵或切換範圍可恢復；原生分頁可自由切換。面板按鈕先開所選類型，助手運行時限制連選範圍。保存偏好由遊戲全局保存，自動範圍隨職業保存。</small></details>
-      <details><summary>原生隨機選牌</summary>
-      <label>局內角色達到幾級後開啟「我很強，自動選」（0＝關閉）<input data-setting="nativeAutoPickAtLevel" type="number" min="0" max="99999" step="1"></label>
-      <small>適用於所有職業。需先通關遊戲當前章節的這個周目。啟動後，這一局的技能與寶箱交由遊戲隨機選擇，本局無法取消。</small><p id="native-auto-pick-status" class="hint"></p>
-      </details>
-      <details><summary>升級選牌前放逐已有技能</summary>
-      <div class="buttons"><button id="banish-toggle">啟動放逐</button><button id="exclude-toggle">啟用排除放逐的技能</button></div>
-      <label><input data-setting="banishBasic" type="checkbox"> 同時放逐普攻的升級牌（不佔技能欄位）</label>
-      <p class="hint">啟動後，先對牌面中「已擁有」的技能／普攻使用遊戲放逐按鈕，再選技能。未擁有的新技能不放逐。排除名單啟用後，勾選的技能會保留；勾選「普攻（所有武器）」可統一保護普攻。</p>
-      <small id="exclude-count"></small><input id="banish-filter" placeholder="搜尋排除技能：中文名稱或 ID"><div id="banish-list"></div>
-      </details>
-      <details><summary>自動遠征／新周目開荒</summary>
-      <label><input data-setting="repeat" type="checkbox"> 啟用自動遠征（固定重刷／開荒）</label>
-      <label><input data-setting="progression" type="checkbox"> 首通開荒：通關後下一張，完成後自動進下一周目</label>
-      <label>固定副本／開荒起點<select data-setting="expedition"></select></label>
-      <label>所選地圖的周目<select data-setting="expeditionLap">${LAP_LABELS.map((name, i) => `<option value="${i + 1}">${name}${LAP_SUFFIXES[i]}</option>`).join('')}</select></label>
-      <button id="read-stages">讀取遊戲副本清單</button>
-      <div class="row"><label>自動開局上限（0＝不限）<input data-setting="repeatLimit" type="number" min="0" max="9999"></label><label>局間等待毫秒<input data-setting="repeatDelay" type="number" min="1500" max="60000"></label></div>
-      <p id="repeat-status" class="hint"></p><small>開荒需同時勾選自動遠征：從所選地圖開始，按原生已通關標記推進，失敗重試；包含聖誕節、元宵節，後續周目跳過劇情關。下一圖僅裝備分數不足時回刷當前已通關副本，每局結算後重查，達標即推進；跨周目也適用。沿用已勾選的結算穿裝／出售與開局上限；其他解鎖條件不足時等待。各章周目各自解鎖，開荒沿所選章節推進。通關最後周目的最後一關後，在同一周目重刷該關；關閉開荒則固定重刷。</small>
-      <h4>定時退圖刷卡</h4><label><input data-setting="timedExitEnabled" type="checkbox"> 到時收尾拾取並結束結算（固定地圖，與開荒互斥）</label>
-      <div class="row"><label>局內幾分鐘後收尾<input data-setting="timedExitMinutes" type="number" min="0.1" max="180" step="0.1"></label><label>收尾最長局內秒數<input data-setting="cleanupSeconds" type="number" min="0" max="120"></label></div>
-      <button id="tree-card-preset">套用樹精卡循環：一周目斐揚森林／3分鐘</button><p id="timed-exit-status" class="hint"></p>
-      <small>只作用於所選副本與周目。到時先收取已出現的卡片、裝備、寵物蛋（卡片優先），再走原生結束結算；未撿到的不會憑空入帳。勾選自動遠征後重進同圖，受開局上限與結算整理設定控制。分鐘與收尾秒數均為局內時間，2x下約減半；組隊、劇情、PVP、無限之塔、錄像不使用此功能。</small>
-      </details>
-      <details><summary>結算後裝備整理</summary>
-      <label><input data-setting="autoEquip" type="checkbox"> 打完副本後自動一鍵穿更優裝備</label>
-      <small>使用遊戲一鍵穿裝：比較裝備分數，武器保持原類型；先穿裝，再出售。原裝備插卡不會自動移到新裝備。</small>
-      <label><input data-setting="autoSell" type="checkbox"> 打完副本後自動出售勾選品質的裝備</label>
-      <div class="checkrow">${['普通', '優良', '稀有', '史詩', '傳說'].map((name, q) => `<label><input data-sell-quality="${q}" type="checkbox"> ${name}</label>`).join('')}</div>
-      <small>總開關和品質均需勾選，預設全部關閉。不出售穿著中、受保護、初始、角色專屬、已插卡及已精煉裝備，不出售卡片。整理未完成前不開始下一場；取消重複遠征仍可單獨整理。</small></details>
-      <details><summary>五欄位寶箱優先級</summary>
-      <label><input data-setting="chestSmartReroll" type="checkbox"> 智能追首選：前兩欄整組、後三欄單張優先</label>
-      <label><input data-setting="chestFillFirst" type="checkbox"> 同優先級先補空欄、讓神格成型，再均衡等級</label>
-      <small id="chest-stage"></small><br><small>依已填欄位數分階段：先用整組快速選定任意兩欄，之後優先單張追其餘三欄首選；缺少目標類型或單張不可用時，剩餘整組仍可補齊。已有首選就保住它，不整組冒險；整組不可用時可改單張。先比配置優先級，普通物品鎖定品種後不對不可達目標浪費次數。</small>
-      <p class="hint">每行一級，同一行可並列多項（用 | 分隔）。先選要加入的級別，再從物品表選入；同級自動並列，選「新增優先級」另起一級。任一並列首選命中都視為第一優先級。空白＝無指定；可填名稱／ID，包含匹配須寫 *傷害*。</p>
-      ${Object.entries(SLOT_NAMES).map(([id, name]) => `<h4>${name}</h4><label>加入哪個優先級<select data-priority-tier="${id}" aria-label="${name}加入優先級"><option value="new">新增優先級</option></select></label><select data-catalog="${id}"><option>等待物品表…</option></select><textarea data-priority="${id}" placeholder="第一優先級 A | 第一優先級 B\n第二優先級 C | 第二優先級 D"></textarea>`).join('')}
-      <h4>指定神格覆蓋／選後放逐</h4>
-      <label><input data-setting="deityOverrideEnabled" type="checkbox"> 指定神格出現時優先覆蓋（高於寶箱第一優先級）</label>
-      <select data-deity-list="deityOverrides" aria-label="加入優先覆蓋神格"><option value="">等待神格表…</option></select>
-      <textarea data-setting="deityOverrides" aria-label="優先覆蓋神格名單" placeholder="火箭術 神格 [firebolt]\n冰箭術 神格 [coldbolt] | 雷擊術 神格 [lightning]"></textarea>
-      <small>僅在指定神格已出現且原生允許時優先選取，不額外追抽。每行一級、| 並列；替換後不回換同級／較低優先級神格，可換更高級指定神格。替換會失去原神格累計等級，沿用遊戲確認流程。</small>
-      <label><input data-setting="deityBanishAfterPick" type="checkbox"> 本局選過的神格再次出現時自動放逐寶箱牌</label>
-      <label>放逐名單（留空＝所有職業／技能神格）</label>
-      <select data-deity-list="deityBanishTargets" aria-label="加入選後放逐神格"><option value="">等待神格表…</option></select>
-      <textarea data-setting="deityBanishTargets" aria-label="選後放逐神格名單" placeholder="留空：所有職業／技能神格；也可指定火箭術 神格 [firebolt]"></textarea>
-      <small>只放逐本局已實際取得、再次出現且有可用放逐按鈕的神格；未取得前不放逐。不移除目前神格，不消耗重抽次數，不影響技能升級牌。會消耗遊戲放逐次數（與技能放逐共用）；次數不足按原選牌設定處理。兩項設定均隨職業保存，預設關閉。</small>
-      <label>允許的重抽方式／非智能模式先後順序<select data-setting="rerollMode"><option value="card-deck">單張＋整組（非智能時先單張）</option><option value="deck-card">整組＋單張（非智能時先整組）</option><option value="card">僅重抽單張</option><option value="deck">僅重抽整組</option><option value="off">不重抽</option></select></label>
-      <small>智能開啟時依可達目標決定方式；關閉後依上述先後順序，遇到首選即選。僅單張／僅整組／不重抽始終有效。重抽遵守上限及保留次數，不為稀有度單獨追抽；首選全部留空時不重抽。</small>
-      <div class="row"><label>每箱重抽上限<input data-setting="maxRerolls" type="number" min="0" max="50"></label><label>保留單張次數<input data-setting="reserveCard" type="number" min="0" max="99"></label><label>保留整組次數<input data-setting="reserveDeck" type="number" min="0" max="99"></label></div>
-      <label>重抽用盡／達上限後<select data-setting="exhausted"><option value="best">從現有卡片選最優項</option><option value="wait">等待手動選擇</option></select></label>
-      <small>使用遊戲原有重抽次數；不購買、不補充。每局剩餘次數以遊戲按鈕為準。</small></details>
-      <details><summary>走位、拾取與運行設定</summary>
-      <div class="checkrow"><label><input data-setting="dodge" type="checkbox"> 自動避怪</label><label><input data-setting="chestHunt" type="checkbox"> 自動尋寶</label><label><input data-setting="pickups" type="checkbox"> 安全拾取掉落物</label></div>
-      <label>寶箱五欄總等級達標後停止主動尋寶<input data-setting="stopChestPickupAtTotal" type="number" min="0" max="99999" step="1"></label>
-      <label>局內角色等級達標後停止主動拾取經驗<input data-setting="stopXpPickupAtLevel" type="number" min="0" max="99999" step="1"></label>
-      <small>兩項各自生效，填 0 關閉門檻。寶箱首張算 1 級，空欄算 0。單人遠征尾王擊倒後，原生倒數期間會優先拾取磁鐵、裝備、卡片與寵物蛋，並恢復主動拾取經驗。</small>
-      <p id="pickup-threshold-status" class="hint"></p>
-      <label>優先拾取磁鐵間隔（局內秒，0＝沿用一般拾取）<input data-setting="magnetInterval" type="number" min="0" max="600" step="1" placeholder="例如 30"></label>
-      <small>單人遠征開啟安全拾取後生效。達到間隔便搜尋全圖並優先走向可安全接近的磁鐵，實際拾取後重新計時。2 倍速時，30 局內秒約為 15 秒。</small>
-      <label><input data-setting="bellShelter" type="checkbox"> 鐘罩倒數自動進罩（需開啟自動避怪）</label><small id="bell-status"></small>
-      <label><input data-setting="background" type="checkbox"> 背景掛機：切換分頁繼續運行</label><small id="background-status"></small>
-      <label><input data-setting="autoReturnToGame" type="checkbox"> 自動返回遊戲並選擇大廳</label>
-      <small>帳號仍登入時，自動進入遊戲並以目前選中的角色開始。遊戲顯示「選擇大廳」時，自動選首個可用的線上大廳。助手暫停時也適用。</small>
-      <label><input data-setting="autoResumeRun" type="checkbox"> 自動繼續尚未結束的一局</label>
-      <small>在廣場出現未結束的對局提示時，等 5 秒再點選「繼續」。提示關閉即取消等待。可獨立開啟，助手暫停時也適用。</small>
-      <label>遊戲「新版本」提示<select data-setting="gameUpdateAction"><option value="manual">手動選擇</option><option value="later">自動選「稍後」</option><option value="reload">自動選「重新整理」</option></select></label>
-      <small>設定後在遊戲顯示原生新版本提示時生效，助手暫停也適用。</small>
-      <label><input data-setting="autoDoubleSpeed" type="checkbox"> 進入單人遠征自動2倍速</label><small id="speed-status"></small>
-      <small>需啟動助手，每局只設定一次；局中勾選也可生效。保留遊戲因卡頓降速及手動改速，取消勾選不改變當前速度。</small>
-      <label>避怪安全距離<input data-setting="safety" type="number" min="25" max="200"></label>
-      <label>尋找寶箱最大距離<input data-setting="chestRange" type="number" min="100" max="12000"></label>
-      <label>尋找掉落物最大距離<input data-setting="lootRange" type="number" min="100" max="12000"></label>
-      <label>組隊掉落分配<select data-setting="partyRoll"><option value="greed">貪婪</option><option value="need">需求</option><option value="pass">放棄</option><option value="manual">等待手動</option></select></label>
-      <label>一般翻牌選卡等待（毫秒）<input data-setting="delay" type="number" min="850" max="5000"></label>
-      <small>在遊戲勾選「翻牌特效關閉」後，助手會在原生解鎖時立即選卡。</small>
-      <p class="hint">安全目標中優先寶箱與磁鐵，再拾取其他掉落。方向鍵／WASD 或畫面點擊後讓出操作 3 秒。背景模式會暫時關閉遊戲「離開自動暫停」，並用背景時鐘繼續運行；保留手動暫停。瀏覽器凍結／卸載分頁或電腦休眠仍會中斷。</p>
-      </details>
-      <details><summary>診斷與日誌</summary>
-      <div class="buttons"><button id="rescan">重新識別</button><button id="diagnose">顯示診斷</button></div><pre id="log"></pre>
-      </details>
-      <details><summary>匯入／匯出設定</summary><textarea id="config" spellcheck="false" placeholder="在這裡貼上設定 JSON"></textarea><div class="buttons"><button id="export">匯出到上框</button><button id="import">匯入上框設定</button></div><small>匯入後保持暫停，按啟動即可使用。</small></details>
+    <button id="mini" aria-controls="panel" aria-expanded="false" title="ro.hans幸存者助手：點擊展開／收起，按住拖動移位 (F9)">ro.hans</button>
+    <section id="panel" aria-label="ro.hans 幸存者助手" hidden>
+      <header class="panel-header">
+        <div id="drag-handle">
+          <strong title="按住標題拖動">ro.hans 幸存者助手 <span class="panel-version">${VERSION}</span></strong>
+          <div class="panel-actions"><button id="reset-position">歸位</button><button id="close" title="收起 (F9)">收起</button></div>
+        </div>
+        <div class="run-strip"><button id="toggle">啟動 (F8)</button><div id="status"></div></div>
+        <div class="settings-tabs" role="tablist" aria-label="助手設定">
+          ${[['skills', '技能與寶箱'], ['expedition', '自動遠征'], ['gear', '裝備管理'], ['stats', '統計資料'], ['settings', '更多設定']].map(([id, label], index) =>
+            `<button type="button" role="tab" id="tab-${id}" aria-controls="page-${id}" aria-selected="${index === 0}" tabindex="${index === 0 ? 0 : -1}">${label}</button>`).join('')}
+        </div>
+      </header>
+      <div class="panel-content">
+        <section class="settings-page" id="page-skills" role="tabpanel" aria-labelledby="tab-skills">
+          <p id="owned" class="hint page-status"></p>
+          <details><summary>職業配置與技能優先級</summary>
+            <label>基礎職業<select id="job-profile"></select></label>
+            <button id="copy-shared-profile">把舊版共用備份複製到此職業</button>
+            <small>同一基礎職業的一轉、二轉與三轉共用技能與寶箱配置。手動切換編輯時暫停助手，啟動後自動載入目前角色的基礎職業。</small>
+            <label>技能優先級（每行一級，同級用 | 分隔）<textarea data-setting="skillPriorities" spellcheck="false" maxlength="${SKILL_PRIORITY_LIMIT}" placeholder="技能名稱或 ID"></textarea></label>
+            <div class="row"><input id="skill-priority-add" list="skills-list" aria-label="搜尋技能" placeholder="搜尋技能或輸入 ID"><button id="skill-priority-add-button" type="button">加入清單</button></div>
+            <label>加入位置<select id="skill-priority-tier"><option value="new">新增優先級</option></select></label>
+            <datalist id="skills-list"><option value="普攻（所有武器）"></option></datalist>
+            <small>由上到下選牌。同級先選稀有度較高的牌，再優先升級目前等級較低的技能。</small>
+            </details>
+          <details><summary>重抽設定</summary>
+            <div class="checkrow"><label><input data-setting="skillReroll" type="checkbox"> 局內技能：允許重抽</label><label><input data-setting="chestReroll" type="checkbox"> 寶箱：允許重抽</label></div>
+            <small>兩個開關獨立生效。技能僅在沒有合規選項時重抽整組，關閉後等待手動選擇；寶箱關閉後按現有牌優先級與下方處理方式選擇或等待。沿用下方重抽上限與保留次數。</small>
+            </details>
+          <details><summary>新版技能／寶箱保存與開啟</summary>
+            <div class="checkrow"><label><input data-native-save="skill" type="checkbox"> 遊戲：保存升級選卡</label><label><input data-native-save="chest" type="checkbox"> 遊戲：保存寶箱</label></div>
+            <div class="row">${[['skills', '技能牌'], ['chests', '寶箱']].map(([key, label]) => `<label>${label}處理方式<select data-card-policy="${key}"><option value="manual">全程手動</option><option value="pick">只自動選已開啟的牌</option><option value="open">自動開啟並選牌</option></select></label>`).join('')}</div>
+            <label><input data-setting="skillLevelGate" type="checkbox"> 技能：按局內角色等級，自動即選／保存</label>
+            <label>角色達到幾級後保存技能<input data-setting="skillSaveAtLevel" type="number" min="1" max="99999" step="1"></label>
+            <label><input data-setting="chestLevelGate" type="checkbox"> 寶箱：按五欄總等級，自動即選／保存</label>
+            <label>寶箱總等級達到多少後保存<input data-setting="chestSaveAtTotal" type="number" min="1" max="99999" step="1"></label>
+            <small>兩項分別勾選、隨職業保存。未達標立即選牌，並自動拿出已保存的該類牌；達到閾值即保存，保留尚未選的牌。等級規則優先於自動開啟設定，適用於啟動助手且未選「全程手動」的類型。角色看局內等級；寶箱首張＝1級、+N＝N+1級，空欄＝0，五欄相加。手動開啟可接管，不會擅自丟棄牌。</small>
+            <div class="buttons"><button id="stored-skill">立即開技能牌</button><button id="stored-chest">立即開寶箱</button><button id="stored-keep">繼續保存目前牌</button></div>
+            <small id="stored-status"></small><br><small>保存開關與遊戲暫停選單同步。啟動助手後，預設只自動選已開啟的牌。只開一種時，原生連選若轉到另一種，助手會將其繼續保存。手動按「繼續保存」會暫緩本局自動開啟，按開啟／B 鍵或切換範圍可恢復；原生分頁可自由切換。面板按鈕先開所選類型，助手運行時限制連選範圍。保存偏好由遊戲全局保存，自動範圍隨職業保存。</small></details>
+          <details><summary>原生隨機選牌</summary>
+            <label>局內角色達到幾級後開啟「我很強，自動選」（0＝關閉）<input data-setting="nativeAutoPickAtLevel" type="number" min="0" max="99999" step="1"></label>
+            <small>適用於所有職業。需先通關遊戲當前章節的這個周目。啟動後，這一局的技能與寶箱交由遊戲隨機選擇，本局無法取消。</small><p id="native-auto-pick-status" class="hint"></p>
+            </details>
+          <details><summary>升級選牌前放逐已有技能</summary>
+            <div class="buttons"><button id="banish-toggle">啟動放逐</button><button id="exclude-toggle">啟用排除放逐的技能</button></div>
+            <label><input data-setting="banishBasic" type="checkbox"> 同時放逐普攻的升級牌（不佔技能欄位）</label>
+            <p class="hint">啟動後，先對牌面中「已擁有」的技能／普攻使用遊戲放逐按鈕，再選技能。未擁有的新技能不放逐。排除名單啟用後，勾選的技能會保留；勾選「普攻（所有武器）」可統一保護普攻。</p>
+            <small id="exclude-count"></small><input id="banish-filter" placeholder="搜尋排除技能：中文名稱或 ID"><div id="banish-list"></div>
+            </details>
+          <details><summary>五欄位寶箱優先級</summary>
+            <label><input data-setting="chestSmartReroll" type="checkbox"> 智能追首選：前兩欄整組、後三欄單張優先</label>
+            <label><input data-setting="chestFillFirst" type="checkbox"> 同優先級先補空欄、讓神格成型，再均衡等級</label>
+            <small id="chest-stage"></small><br><small>依已填欄位數分階段：先用整組快速選定任意兩欄，之後優先單張追其餘三欄首選；缺少目標類型或單張不可用時，剩餘整組仍可補齊。已有首選就保住它，不整組冒險；整組不可用時可改單張。先比配置優先級，普通物品鎖定品種後不對不可達目標浪費次數。</small>
+            <p class="hint">每行一級，同一行可並列多項（用 | 分隔）。先選要加入的級別，再從物品表選入；同級自動並列，選「新增優先級」另起一級。任一並列首選命中都視為第一優先級。空白＝無指定；可填名稱／ID，包含匹配須寫 *傷害*。</p>
+            ${Object.entries(SLOT_NAMES).map(([id, name]) => `<h4>${name}</h4><label>加入哪個優先級<select data-priority-tier="${id}" aria-label="${name}加入優先級"><option value="new">新增優先級</option></select></label><select data-catalog="${id}"><option>等待物品表…</option></select><textarea data-priority="${id}" placeholder="第一優先級 A | 第一優先級 B\n第二優先級 C | 第二優先級 D"></textarea>`).join('')}
+            <h4>指定神格覆蓋／選後放逐</h4>
+            <label><input data-setting="deityOverrideEnabled" type="checkbox"> 指定神格出現時優先覆蓋（高於寶箱第一優先級）</label>
+            <select data-deity-list="deityOverrides" aria-label="加入優先覆蓋神格"><option value="">等待神格表…</option></select>
+            <textarea data-setting="deityOverrides" aria-label="優先覆蓋神格名單" placeholder="火箭術 神格 [firebolt]\n冰箭術 神格 [coldbolt] | 雷擊術 神格 [lightning]"></textarea>
+            <small>僅在指定神格已出現且原生允許時優先選取，不額外追抽。每行一級、| 並列；替換後不回換同級／較低優先級神格，可換更高級指定神格。替換會失去原神格累計等級，沿用遊戲確認流程。</small>
+            <label><input data-setting="deityBanishAfterPick" type="checkbox"> 本局選過的神格再次出現時自動放逐寶箱牌</label>
+            <label>放逐名單（留空＝所有職業／技能神格）</label>
+            <select data-deity-list="deityBanishTargets" aria-label="加入選後放逐神格"><option value="">等待神格表…</option></select>
+            <textarea data-setting="deityBanishTargets" aria-label="選後放逐神格名單" placeholder="留空：所有職業／技能神格；也可指定火箭術 神格 [firebolt]"></textarea>
+            <small>只放逐本局已實際取得、再次出現且有可用放逐按鈕的神格；未取得前不放逐。不移除目前神格，不消耗重抽次數，不影響技能升級牌。會消耗遊戲放逐次數（與技能放逐共用）；次數不足按原選牌設定處理。兩項設定均隨職業保存，預設關閉。</small>
+            <label>允許的重抽方式／非智能模式先後順序<select data-setting="rerollMode"><option value="card-deck">單張＋整組（非智能時先單張）</option><option value="deck-card">整組＋單張（非智能時先整組）</option><option value="card">僅重抽單張</option><option value="deck">僅重抽整組</option><option value="off">不重抽</option></select></label>
+            <small>智能開啟時依可達目標決定方式；關閉後依上述先後順序，遇到首選即選。僅單張／僅整組／不重抽始終有效。重抽遵守上限及保留次數，不為稀有度單獨追抽；首選全部留空時不重抽。</small>
+            <div class="row"><label>每箱重抽上限<input data-setting="maxRerolls" type="number" min="0" max="50"></label><label>保留單張次數<input data-setting="reserveCard" type="number" min="0" max="99"></label><label>保留整組次數<input data-setting="reserveDeck" type="number" min="0" max="99"></label></div>
+            <label>重抽用盡／達上限後<select data-setting="exhausted"><option value="best">從現有卡片選最優項</option><option value="wait">等待手動選擇</option></select></label>
+            <small>使用遊戲原有重抽次數；不購買、不補充。每局剩餘次數以遊戲按鈕為準。</small></details>
+        </section>
+        <section class="settings-page" id="page-expedition" role="tabpanel" aria-labelledby="tab-expedition" hidden>
+          <p id="magnet-status" class="hint page-status" hidden></p>
+          <p id="victory-loot-status" class="hint page-status" hidden></p>
+          <details><summary>自動遠征／新周目開荒</summary>
+            <label><input data-setting="repeat" type="checkbox"> 啟用自動遠征（固定重刷／開荒）</label>
+            <label><input data-setting="progression" type="checkbox"> 首通開荒：通關後下一張，完成後自動進下一周目</label>
+            <label>固定副本／開荒起點<select data-setting="expedition"></select></label>
+            <label>所選地圖的周目<select data-setting="expeditionLap">${LAP_LABELS.map((name, i) => `<option value="${i + 1}">${name}${LAP_SUFFIXES[i]}</option>`).join('')}</select></label>
+            <button id="read-stages">讀取遊戲副本清單</button>
+            <div class="row"><label>自動開局上限（0＝不限）<input data-setting="repeatLimit" type="number" min="0" max="9999"></label><label>局間等待毫秒<input data-setting="repeatDelay" type="number" min="1500" max="60000"></label></div>
+            <p id="repeat-status" class="hint"></p><small>開荒需同時勾選自動遠征：從所選地圖開始，按原生已通關標記推進，失敗重試；包含聖誕節、元宵節，後續周目跳過劇情關。下一圖僅裝備分數不足時回刷當前已通關副本，每局結算後重查，達標即推進；跨周目也適用。沿用已勾選的結算穿裝／出售與開局上限；其他解鎖條件不足時等待。各章周目各自解鎖，開荒沿所選章節推進。通關最後周目的最後一關後，在同一周目重刷該關；關閉開荒則固定重刷。</small>
+            <h4>定時退圖刷卡</h4><label><input data-setting="timedExitEnabled" type="checkbox"> 到時收尾拾取並結束結算（固定地圖，與開荒互斥）</label>
+            <div class="row"><label>局內幾分鐘後收尾<input data-setting="timedExitMinutes" type="number" min="0.1" max="180" step="0.1"></label><label>收尾最長局內秒數<input data-setting="cleanupSeconds" type="number" min="0" max="120"></label></div>
+            <button id="tree-card-preset">套用樹精卡循環：一周目斐揚森林／3分鐘</button><p id="timed-exit-status" class="hint"></p>
+            <small>只作用於所選副本與周目。到時先收取已出現的卡片、裝備、寵物蛋（卡片優先），再走原生結束結算；未撿到的不會憑空入帳。勾選自動遠征後重進同圖，受開局上限與結算整理設定控制。分鐘與收尾秒數均為局內時間，2x下約減半；組隊、劇情、PVP、無限之塔、錄像不使用此功能。</small>
+            </details>
+          <details><summary>走位、拾取與運行設定</summary>
+            <div class="checkrow"><label><input data-setting="dodge" type="checkbox"> 自動避怪</label><label><input data-setting="chestHunt" type="checkbox"> 自動尋寶</label><label><input data-setting="pickups" type="checkbox"> 安全拾取掉落物</label></div>
+            <label>寶箱五欄總等級達標後停止主動尋寶<input data-setting="stopChestPickupAtTotal" type="number" min="0" max="99999" step="1"></label>
+            <label>局內角色等級達標後停止主動拾取經驗<input data-setting="stopXpPickupAtLevel" type="number" min="0" max="99999" step="1"></label>
+            <small>兩項各自生效，填 0 關閉門檻。寶箱首張算 1 級，空欄算 0。單人遠征尾王擊倒後，原生倒數期間會優先拾取磁鐵、裝備、卡片與寵物蛋，並恢復主動拾取經驗。</small>
+            <p id="pickup-threshold-status" class="hint"></p>
+            <label>優先拾取磁鐵間隔（局內秒，0＝沿用一般拾取）<input data-setting="magnetInterval" type="number" min="0" max="600" step="1" placeholder="例如 30"></label>
+            <small>單人遠征開啟安全拾取後生效。達到間隔便搜尋全圖並優先走向可安全接近的磁鐵，實際拾取後重新計時。2 倍速時，30 局內秒約為 15 秒。</small>
+            <label><input data-setting="bellShelter" type="checkbox"> 鐘罩倒數自動進罩（需開啟自動避怪）</label><small id="bell-status"></small>
+            <label><input data-setting="background" type="checkbox"> 背景掛機：切換分頁繼續運行</label><small id="background-status"></small>
+            <label><input data-setting="autoReturnToGame" type="checkbox"> 自動返回遊戲並選擇大廳</label>
+            <small>帳號仍登入時，自動進入遊戲並以目前選中的角色開始。遊戲顯示「選擇大廳」時，自動選首個可用的線上大廳。助手暫停時也適用。</small>
+            <label><input data-setting="autoResumeRun" type="checkbox"> 自動繼續尚未結束的一局</label>
+            <small>在廣場出現未結束的對局提示時，等 5 秒再點選「繼續」。提示關閉即取消等待。可獨立開啟，助手暫停時也適用。</small>
+            <label>遊戲「新版本」提示<select data-setting="gameUpdateAction"><option value="manual">手動選擇</option><option value="later">自動選「稍後」</option><option value="reload">自動選「重新整理」</option></select></label>
+            <small>設定後在遊戲顯示原生新版本提示時生效，助手暫停也適用。</small>
+            <label><input data-setting="autoDoubleSpeed" type="checkbox"> 進入單人遠征自動2倍速</label><small id="speed-status"></small>
+            <small>需啟動助手，每局只設定一次；局中勾選也可生效。保留遊戲因卡頓降速及手動改速，取消勾選不改變當前速度。</small>
+            <label>避怪安全距離<input data-setting="safety" type="number" min="25" max="200"></label>
+            <label>尋找寶箱最大距離<input data-setting="chestRange" type="number" min="100" max="12000"></label>
+            <label>尋找掉落物最大距離<input data-setting="lootRange" type="number" min="100" max="12000"></label>
+            <label>組隊掉落分配<select data-setting="partyRoll"><option value="greed">貪婪</option><option value="need">需求</option><option value="pass">放棄</option><option value="manual">等待手動</option></select></label>
+            <label>一般翻牌選卡等待（毫秒）<input data-setting="delay" type="number" min="850" max="5000"></label>
+            <small>在遊戲勾選「翻牌特效關閉」後，助手會在原生解鎖時立即選卡。</small>
+            <p class="hint">安全目標中優先寶箱與磁鐵，再拾取其他掉落。方向鍵／WASD 或畫面點擊後讓出操作 3 秒。背景模式會暫時關閉遊戲「離開自動暫停」，並用背景時鐘繼續運行；保留手動暫停。瀏覽器凍結／卸載分頁或電腦休眠仍會中斷。</p>
+            </details>
+        </section>
+        <section class="settings-page" id="page-gear" role="tabpanel" aria-labelledby="tab-gear" hidden>
+          <details><summary>結算後裝備整理</summary>
+            <label><input data-setting="autoEquip" type="checkbox"> 打完副本後自動一鍵穿更優裝備</label>
+            <small>使用遊戲一鍵穿裝：比較裝備分數，武器保持原類型；先穿裝，再出售。原裝備插卡不會自動移到新裝備。</small>
+            <label><input data-setting="autoSell" type="checkbox"> 打完副本後自動出售勾選品質的裝備</label>
+            <div class="checkrow">${['普通', '優良', '稀有', '史詩', '傳說'].map((name, q) => `<label><input data-sell-quality="${q}" type="checkbox"> ${name}</label>`).join('')}</div>
+            <small>總開關和品質均需勾選，預設全部關閉。不出售穿著中、受保護、初始、角色專屬、已插卡及已精煉裝備，不出售卡片。整理未完成前不開始下一場；取消重複遠征仍可單獨整理。</small></details>
+        </section>
+        <section class="settings-page" id="page-stats" role="tabpanel" aria-labelledby="tab-stats" hidden>
+          <div class="stats-grid">
+            <div class="stat-card"><span>通關次數</span><strong id="stats-wins">0</strong></div>
+            <div class="stat-card"><span>失敗次數</span><strong id="stats-losses">0</strong></div>
+            <div class="stat-card"><span>累計取得勳章</span><strong id="stats-medals">0</strong></div>
+            <div class="stat-card"><span>本週遠征勳章</span><strong id="stats-week">尚未同步</strong>
+              <progress id="stats-week-progress" aria-label="本週遠征勳章進度" hidden></progress>
+            </div>
+          </div>
+          <p class="stats-note">通關與失敗按單人遠征及個人副本的結算累計。勳章取自遊戲帳本；本週進度依遊戲上限，首通額外獎勵計入累計取得。</p>
+          <p class="stats-since">累計起始時間 <strong id="stats-started">—</strong></p>
+          <div class="buttons stats-actions">
+            <button id="stats-sync">同步勳章</button><button id="stats-clear">清除累計</button>
+          </div>
+          <p id="stats-sync-status" class="hint" role="status"></p>
+        </section>
+        <section class="settings-page" id="page-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+          <details><summary>遠征死亡郵件提醒（EmailJS）</summary>
+            <label><input data-setting="deathMailEnabled" type="checkbox"> 啟用單人遠征死亡郵件（可獨立運行）</label>
+            <label>合併通知間隔（分鐘，0＝逐封即時發送）<input data-setting="deathMailDigestMinutes" type="number" min="0" max="1440" step="1"></label>
+            <small>從首筆死亡開始計時，到時寄一封摘要。分頁保持開啟即可累積，重新整理後可繼續。</small>
+            <label>收件郵箱<input data-mail="toEmail" type="email" maxlength="254" autocomplete="off" placeholder="你的收件郵箱"></label>
+            <label>EmailJS Service ID<input data-mail="serviceId" maxlength="100" autocomplete="off" placeholder="service_xxx"></label>
+            <label>EmailJS Template ID<input data-mail="templateId" maxlength="100" autocomplete="off" placeholder="template_xxx"></label>
+            <label>EmailJS Public Key（公開密鑰）<input data-mail="publicKey" type="password" maxlength="200" autocomplete="off" placeholder="只需 Public Key，無需郵箱密碼或 Private Key"></label>
+            <div class="buttons"><button id="mail-save">保存通知設定</button><button id="mail-test">發送測試郵件</button><button id="mail-clear">清空通知設定</button></div><small id="mail-status"></small>
+            <p class="hint">EmailJS 模板：To Email 填 <code>{{to_email}}</code>，Subject 填 <code>{{title}}</code>，正文放 <code>{{message}}</code>。先保存設定，再發送測試郵件，收到後勾選死亡提醒。</p>
+            <small>每局死亡只記一次。通關、定時退圖、劇情／爬塔／組隊／PVP／錄像不計入。通知含職業、副本、周目、局內存活時間、等級及擊殺數，會送到 EmailJS。郵箱與服務參數只存本瀏覽器，不隨職業切換或通用配置導出；失敗／逾時不自動重發同一局。</small>
+            </details>
+          <details><summary>診斷與日誌</summary>
+            <div class="buttons"><button id="rescan">重新識別</button><button id="diagnose">顯示診斷</button></div><pre id="log"></pre>
+            </details>
+          <details><summary>匯入／匯出設定</summary><textarea id="config" spellcheck="false" placeholder="在這裡貼上設定 JSON"></textarea><div class="buttons"><button id="export">匯出到上框</button><button id="import">匯入上框設定</button></div><small>匯入後保持暫停，按啟動即可使用。</small></details>
+        </section>
+      </div>
     </section>`;
     document.body.appendChild(root); panel = ui.querySelector('#panel');
     ui.querySelector('#mini').onclick = () => { if (performance.now() >= state.suppressMiniClickUntil) togglePanel(); };
     ui.querySelector('#close').onclick = togglePanel;
     ui.querySelector('#reset-position').onclick = resetPanelPosition;
     installPanelDrag();
+    installPanelTabs();
+    ui.querySelector('#stats-sync').onclick = () => { void syncExpeditionMedals(true); };
+    ui.querySelector('#stats-clear').onclick = () => {
+      if (!window.confirm('清除累計通關、失敗與取得勳章，並從現在重新統計？本週勳章進度會保留。')) return;
+      const stats = loadExpeditionStats();
+      saveExpeditionStats(newExpeditionStats(Date.now(), stats.weekly));
+      renderExpeditionStats();
+    };
     ui.querySelector('#toggle').onclick = toggle;
     ui.querySelector('#stored-skill').onclick = () => { stopMove(); openStored('skill', true); renderStatus(); };
     ui.querySelector('#stored-chest').onclick = () => { stopMove(); openStored('chest', true); renderStatus(); };
@@ -2590,7 +2872,17 @@ self.onmessage = event => {
     };
     populateMailSettings(); populate(); refreshCatalog();
     watchFastPicker();
+    loadExpeditionStats();
+    window.addEventListener('ro-account', () => { loadExpeditionStats(); renderExpeditionStats(); });
+    window.addEventListener('storage', e => {
+      if (e.key === statsKey || e.key === 'ro-survivors-session') { loadExpeditionStats(); renderExpeditionStats(); }
+    });
     interval = setInterval(tick, 100); setInterval(renderStatus, 500);
+    setInterval(() => {
+      renderExpeditionStats();
+      if (performance.now() >= medalCheckAt && (document.body.classList.contains('in-lobby')
+        || visible($('#hud')) && state.game || visible($('#gameover')))) void syncExpeditionMedals();
+    }, 2000);
     attach(); attachTimer = setInterval(attach, 5000);
   }
   window.addEventListener('keydown', e => {

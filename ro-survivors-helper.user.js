@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ro.hans幸存者助手
 // @namespace    ro-survivors-local-helper
-// @version      1.14.17
+// @version      1.14.18
 // @description  支援 HANS 與傑瑞版，按職業設定技能與寶箱優先級、自動遠征與分等級拾取。
 // @match        https://ro.hans-webgametw.com/*
 // @match        https://ycwin168.com/*
@@ -16,7 +16,7 @@
 
 (() => {
   'use strict';
-  const VERSION = '1.14.17';
+  const VERSION = '1.14.18';
   // 原生快速翻牌使用嚴格大於 150 ms 的入場鎖。
   const FAST_PICK_DELAY = 151;
   const BASIC_ANY = '__basic__';
@@ -726,6 +726,7 @@ self.onmessage = event => {
     townWorldViews: new WeakMap(), townWorldHooks: new WeakSet(), townScene: null, townCamera: null, townBridge: '等待原生廣場場景',
     speedDone: false, speedApplied: false, speedAttempted: false, speedAttemptAt: 0, speedStatus: '等待進入單人遠征',
     nativeAutoPickAttempt: null, gameEntry: null, pendingRunResume: null, resumedRunButtons: new WeakSet(),
+    loadingExpedition: false, expeditionLoading: null,
     runJob: '', versionDialogs: new WeakSet(), lastVersionReloadAt: 0, timedExit: null, magnets: [], lastMagnetAt: 0, magnetsCollected: 0, magnetStatus: '',
     deitySeen: new WeakMap(),
     offerBooks: new WeakMap(), activeOffer: null, savedBatch: null, savedHold: false, savedOpenAt: -Infinity, manualSelection: null,
@@ -1176,6 +1177,7 @@ self.onmessage = event => {
     if (state.game === g) return;
     stopMove(); state.game = g; state.route = null; state.bell = null; state.bellRoute = null; state.bellStatus = '尚無鐘罩機制'; state.velocities = new WeakMap(); resetPicker();
     trackExpeditionResult(g);
+    state.loadingExpedition = !!g.stageId;
     if (state.launchPending) { state.runsStarted++; log(`第 ${state.runsStarted} 次自動遠征已開始`); }
     state.launchPending = false; state.flow = null; state.gameoverAt = null;
     state.expeditionProbe = null; state.farmPlan = null;
@@ -2181,6 +2183,34 @@ self.onmessage = event => {
     state.speedAttempted = true; state.speedAttemptAt = now; button.click();
     if (isOn()) { state.speedDone = true; state.speedApplied = true; state.speedStatus = '本局已自動切換原生2x'; log(state.speedStatus); }
   }
+  const EXPEDITION_LOADING_TIMEOUT = 30000;
+  const ENTERING_STAGE_TEXT = /^(?:[進进]入\s*.+中|Entering\s+.+|Entrando\s+(?:en|em)\s+.+)$/i;
+  const RETURNING_TO_TOWN_TEXT = /^(?:(?:前往|[進进]入|回到)\s*普隆德拉(?:中)?|回到主城(?:中)?|(?:Entering|Entrando\s+(?:en|em))\s+Prontera|Returning to town)$/i;
+  function expeditionLoadingStep(now) {
+    const overlay = $('#loading:not(.hidden):not([hidden])');
+    const showing = visible(overlay);
+    if (!showing && document.body.classList.contains('in-lobby')) state.loadingExpedition = false;
+    const label = showing ? text(overlay, '.loading-text').replace(/(?:…+|\.{3,})$/, '').trim() : '';
+    const returning = RETURNING_TO_TOWN_TEXT.test(label);
+    const relevant = returning ? state.loadingExpedition : ENTERING_STAGE_TEXT.test(label);
+    if (!relevant || window.RO_DEAD || $('#ro-tab-dead')) {
+      state.expeditionLoading = null;
+      return false;
+    }
+    state.loadingExpedition = true;
+    if (state.expeditionLoading?.overlay !== overlay || state.expeditionLoading.label !== label) {
+      state.expeditionLoading = { overlay, label, since: now, reloading: false };
+    }
+    const loading = state.expeditionLoading;
+    if (now - loading.since < EXPEDITION_LOADING_TIMEOUT) return false;
+    if (!loading.reloading) {
+      loading.reloading = true;
+      stopMove(); releaseTownKeys();
+      log('遠征載入畫面停留 30 秒，正在重新整理');
+      window.location.reload();
+    }
+    return true;
+  }
   const UPDATE_DIALOG_TEXT = [
     ['新版本', '遊戲已推出新版本', '稍後', '重新整理'],
     ['New version', 'There is a new version of the game', 'Later', 'Reload'],
@@ -2297,6 +2327,7 @@ self.onmessage = event => {
   function tick() {
     try {
       const now = performance.now();
+      if (expeditionLoadingStep(now)) return;
       deathMailStep(now);
       if (gameUpdateStep()) return;
       if (resumeRunStep(now)) return;
@@ -2650,6 +2681,7 @@ self.onmessage = event => {
             <small>帳號仍登入時，自動進入遊戲並以目前選中的角色開始。遊戲顯示「選擇大廳」時，自動選首個可用的線上大廳。助手暫停時也適用。</small>
             <label><input data-setting="autoResumeRun" type="checkbox"> 自動繼續尚未結束的一局</label>
             <small>在廣場出現未結束的對局提示時，等 5 秒再點選「繼續」。提示關閉即取消等待。可獨立開啟，助手暫停時也適用。</small>
+            <p class="hint">進出副本時，若原生載入畫面停留滿 30 秒，助手會自動重新整理分頁。</p>
             <label>遊戲「新版本」提示<select data-setting="gameUpdateAction"><option value="manual">手動選擇</option><option value="later">自動選「稍後」</option><option value="reload">自動選「重新整理」</option></select></label>
             <small>設定後在遊戲顯示原生新版本提示時生效，助手暫停也適用。</small>
             <label><input data-setting="autoDoubleSpeed" type="checkbox"> 進入單人遠征自動2倍速</label><small id="speed-status"></small>

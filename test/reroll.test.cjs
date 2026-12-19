@@ -96,7 +96,10 @@ async function browserFixture(saved = {}, mailSaved = null, digestSaved = null) 
     spriteLift(height){return height} setCellCursor(){}
   }} )`)(camera);
   w.__testImport = async () => ({ hooks, registry, items, World, camera, assets });
-  w.eval(source.replace('await import(urls[0])', 'await window.__testImport(urls[0])'));
+  w.__testReloads = 0;
+  w.__testReload = () => w.__testReloads++;
+  w.eval(source.replace('await import(urls[0])', 'await window.__testImport(urls[0])')
+    .replace('window.location.reload();', 'window.__testReload();'));
   await new Promise(resolve => setImmediate(resolve));
   const ui = w.document.querySelector('#ro-survivors-helper-host').shadowRoot;
   assert.equal(hooks.tick.length, 1, 'game bridge connected');
@@ -2610,4 +2613,85 @@ test('medal ledger keeps earned totals through rollover and deduplicates equal t
   assert.equal(next.weekly.cap, 2500);
   assert.equal(C.readMedalLedger(next, { ...newWeek, now: 1999 }, 2100), null);
   assert.equal(C.readMedalLedger(next, { ...newWeek, resetAt: 2000 }, 2100), null);
+});
+
+function nativeExpeditionLoading(f) {
+  const overlay = f.w.document.createElement('div');
+  overlay.id = 'loading';
+  overlay.className = 'overlay hidden';
+  overlay.innerHTML = '<div class="loading-ring"></div><div class="loading-text"></div>';
+  f.w.document.body.appendChild(overlay);
+  return {
+    show(label) {
+      overlay.querySelector('.loading-text').textContent = label;
+      overlay.classList.remove('hidden');
+      f.advance(0);
+    },
+    hide() {
+      overlay.classList.add('hidden');
+      f.advance(0);
+    },
+  };
+}
+
+test('native expedition loading refreshes once at 30 seconds even while the assistant is paused', async () => {
+  const f = await browserFixture();
+  try {
+    f.ui.querySelector('#toggle').click();
+    const loading = nativeExpeditionLoading(f);
+    loading.show('進入夢羅克金字塔中...');
+    f.advance(29999);
+    assert.equal(f.w.__testReloads, 0);
+    f.advance(1);
+    assert.equal(f.w.__testReloads, 1);
+    f.advance(60000);
+    assert.equal(f.w.__testReloads, 1);
+  } finally { f.close(); }
+});
+
+test('native expedition loading starts a fresh timer on a new overlay or transition', async () => {
+  const f = await browserFixture();
+  try {
+    const loading = nativeExpeditionLoading(f);
+    loading.show('Entering Morroc Pyramid…');
+    f.advance(29000);
+    loading.hide();
+    f.advance(60000);
+    assert.equal(f.w.__testReloads, 0);
+    loading.show('Entering Morroc Pyramid…');
+    f.advance(29000);
+    loading.show('Entering Prontera…');
+    f.advance(29999);
+    assert.equal(f.w.__testReloads, 0);
+    f.advance(1);
+    assert.equal(f.w.__testReloads, 1);
+  } finally { f.close(); }
+});
+
+test('return loading refreshes after an observed run and excludes login, generic loading and retired tabs', async () => {
+  const f = await browserFixture();
+  try {
+    const loading = nativeExpeditionLoading(f);
+    loading.show('仙境傳說素材載入中…');
+    f.advance(60000);
+    loading.show('前往普隆德拉中…');
+    f.advance(60000);
+    assert.equal(f.w.__testReloads, 0);
+    loading.hide();
+    f.hooks.start[0]({ ...f.game, stageId: 'pyramid', state: 'over' });
+    loading.show('前往普隆德拉中…');
+    f.advance(29999);
+    assert.equal(f.w.__testReloads, 0);
+    f.advance(1);
+    assert.equal(f.w.__testReloads, 1);
+    f.w.document.body.classList.add('in-lobby');
+    loading.hide();
+    loading.show('前往普隆德拉中…');
+    f.advance(60000);
+    assert.equal(f.w.__testReloads, 1);
+    f.w.RO_DEAD = true;
+    loading.show('Entrando em Pirâmides de Morroc…');
+    f.advance(60000);
+    assert.equal(f.w.__testReloads, 1);
+  } finally { f.close(); }
 });
